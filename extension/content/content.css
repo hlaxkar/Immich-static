@@ -1,0 +1,316 @@
+/**
+ * Immich Static Companion — Injected UI Stylesheet
+ * Sleek glassmorphism and modern accents matching Immich Web UI.
+ */
+
+/* ─────────────────────────────────────────────
+   1. FLOATING VIEWER TOOLBAR
+   ───────────────────────────────────────────── */
+
+.ist-toolbar {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 999999;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: rgba(18, 24, 38, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+  box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.5), 0 0 1px 1px rgba(255, 255, 255, 0.05);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #f1f5f9;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: auto;
+}
+
+.ist-toolbar:hover {
+  background: rgba(18, 24, 38, 0.92);
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 14px 36px -4px rgba(0, 0, 0, 0.6);
+}
+
+.ist-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ist-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  margin-right: 2px;
+  user-select: none;
+}
+
+.ist-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+  cursor: pointer;
+  outline: none;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.ist-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.3);
+  transform: translateY(-1px);
+}
+
+.ist-btn:active {
+  transform: translateY(0);
+}
+
+.ist-btn-primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ist-btn-primary:hover {
+  background: #1d4ed8;
+  border-color: #60a5fa;
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.4);
+}
+
+.ist-btn-secondary {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(168, 85, 247, 0.4);
+  color: #e9d5ff;
+}
+
+.ist-btn-secondary:hover {
+  background: rgba(168, 85, 247, 0.3);
+  border-color: rgba(168, 85, 247, 0.6);
+}
+
+.ist-btn-album {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  padding: 0 10px;
+}
+
+.ist-hotkey-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  font-size: 10px;
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.ist-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* ─────────────────────────────────────────────
+   2. SIDEBAR ALBUM CHIP "×" BUTTON
+   ───────────────────────────────────────────── */
+
+.ist-album-chip {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  padding-right: 26px !important;
+  transition: opacity 0.2s ease, transform 0.2s ease !important;
+}
+
+.ist-album-remove-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  padding: 0;
+  margin: 0;
+  z-index: 10;
+}
+
+.ist-album-remove-btn:hover {
+  background: #ef4444;
+  color: #ffffff;
+  border-color: #dc2626;
+  transform: translateY(-50%) scale(1.15);
+}
+
+/* ─────────────────────────────────────────────
+   3. TOAST CONTAINER & CARDS
+   ───────────────────────────────────────────── */
+
+#immich-static-toast-container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 9999999;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+  pointer-events: none;
+}
+
+.ist-toast {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 10px 25px -3px rgba(0, 0, 0, 0.6);
+  color: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ist-toast-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.ist-toast-hiding {
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+}
+
+.ist-toast-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+}
+
+.ist-toast-icon-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ist-toast-success .ist-toast-icon-wrap { color: #10b981; }
+.ist-toast-error .ist-toast-icon-wrap { color: #ef4444; }
+.ist-toast-info .ist-toast-icon-wrap { color: #3b82f6; }
+.ist-toast-loading .ist-toast-icon-wrap { color: #a855f7; }
+
+.ist-toast-msg {
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.ist-btn-undo {
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(59, 130, 246, 0.5);
+  color: #93c5fd;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.ist-btn-undo:hover {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #3b82f6;
+}
+
+.ist-btn-action {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.ist-toast-close {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0;
+  margin-left: 4px;
+  line-height: 1;
+}
+
+.ist-toast-close:hover {
+  color: #cbd5e1;
+}
+
+.ist-toast-progress {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2.5px;
+  background: #3b82f6;
+  width: 100%;
+  animation: ist-progress-shrink linear forwards;
+}
+
+.ist-toast-success .ist-toast-progress { background: #10b981; }
+.ist-toast-error .ist-toast-progress { background: #ef4444; }
+
+@keyframes ist-progress-shrink {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+
+.ist-spin {
+  animation: ist-spin 1s linear infinite;
+}
+
+@keyframes ist-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

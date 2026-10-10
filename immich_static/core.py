@@ -976,6 +976,142 @@ def extract_one_frame(
     }
 
 
+def extract_frame_at_timestamp(
+    video_path: Path,
+    out_path: Path,
+    timestamp_s: float,
+    mode: str = "exact",
+    window_s: float = 0.5,
+    fmt: str = "jpg",
+    quality: int = 95,
+    tags: Optional[List[str]] = None,
+    original_file_name: Optional[str] = None,
+    date_hint: Optional[str] = None,
+    metadata_hint: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Extracts a frame from a video at (or near) a specified timestamp.
+    Supports:
+      - 'exact': extracts the frame at the requested timestamp.
+      - 'smart_sharp': samples candidate frames within [timestamp - window_s, timestamp + window_s]
+                       and selects the frame with the highest Laplacian sharpness.
+    Preserves full camera EXIF, GPS, XMP, and synchronized timestamps.
+    """
+    import cv2
+    import numpy as np
+    import subprocess
+    from immich_static.exif import probe_video, save_image_with_metadata
+
+    video_path = Path(video_path)
+    out_path = Path(out_path)
+    meta = probe_video(
+        video_path,
+        original_file_name=original_file_name,
+        date_hint=date_hint,
+        metadata_hint=metadata_hint,
+    )
+    if meta.width == 0 and meta.height == 0:
+        return {"file": video_path.name, "status": "error: no video stream found", "output": ""}
+
+    duration = meta.duration_s if meta.duration_s > 0 else 1.0
+    target_ts = max(0.0, min(duration, float(timestamp_s)))
+
+    frames: List[np.ndarray] = []
+    sampled_ts: List[float] = []
+
+    cap = cv2.VideoCapture(str(video_path))
+    fps = (cap.get(cv2.CAP_PROP_FPS) if cap.isOpened() else 0.0) or (meta.fps if meta.fps > 0 else 25.0)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if cap.isOpened() else int(duration * fps)
+
+    if mode == "smart_sharp":
+        w = max(0.05, float(window_s))
+        t_start = max(0.0, target_ts - w)
+        t_end = min(duration, target_ts + w)
+        n_samples = 7
+        timestamps = list(np.linspace(t_start, t_end, n_samples))
+    else:
+        timestamps = [target_ts]
+
+    if cap.isOpened():
+        try:
+            for ts in timestamps:
+                # 1. Try POS_MSEC
+                cap.set(cv2.CAP_PROP_POS_MSEC, ts * 1000.0)
+                ret, frame = cap.read()
+                # 2. Try POS_FRAMES fallback
+                if (not ret or frame is None) and fps > 0:
+                    f_idx = int(ts * fps)
+                    if total_frames > 0:
+                        f_idx = max(0, min(total_frames - 1, f_idx))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+                    ret, frame = cap.read()
+
+                if ret and frame is not None:
+                    frames.append(frame)
+                    sampled_ts.append(ts)
+        finally:
+            cap.release()
+
+    # Fallback to ffmpeg CLI pipe if OpenCV extraction yielded no frames
+    if not frames:
+        for ts in timestamps:
+            cmd = [
+                "ffmpeg",
+                "-ss", f"{ts:.3f}",
+                "-i", str(video_path),
+                "-vframes", "1",
+                "-f", "image2pipe",
+                "-vcodec", "png",
+                "-",
+            ]
+            res = subprocess.run(cmd, capture_output=True, check=False)
+            if res.returncode == 0 and res.stdout:
+                nparr = np.frombuffer(res.stdout, np.uint8)
+                img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    frames.append(img)
+                    sampled_ts.append(ts)
+
+    if not frames:
+        return {"file": video_path.name, "status": "error: no frame extracted", "output": ""}
+
+    if mode == "smart_sharp" and len(frames) > 1:
+        sharpnesses = [calculate_sharpness(f) for f in frames]
+        best_idx = int(np.argmax(sharpnesses))
+    else:
+        best_idx = 0
+
+    best_frame = frames[best_idx]
+    best_ts = sampled_ts[best_idx]
+    sharpness_score = calculate_sharpness(best_frame)
+
+    ok = save_image_with_metadata(
+        frame_bgr=best_frame,
+        output_path=out_path,
+        source_video_path=video_path,
+        meta=meta,
+        fmt=fmt,
+        quality=quality,
+        tags=tags,
+    )
+
+    if not ok:
+        return {"file": video_path.name, "status": "error: failed to save frame with metadata", "output": ""}
+
+    return {
+        "file": video_path.name,
+        "status": "ok",
+        "mode": mode,
+        "timestamp_s": round(best_ts, 3),
+        "sharpness": round(sharpness_score, 2),
+        "width": meta.width,
+        "height": meta.height,
+        "total_evaluated": len(frames),
+        "output": str(out_path),
+    }
+
+
+
 # ─────────────────────────────────────────────
 # IMMICH PATH RESOLUTION
 # ─────────────────────────────────────────────

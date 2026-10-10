@@ -2,6 +2,7 @@
 immich_static.server — Event-driven webhook server for real-time Immich video processing.
 """
 
+import base64
 import json
 import os
 import queue
@@ -25,6 +26,7 @@ from immich_static.core import (
     VIDEO_EXTENSIONS,
     Checkpoint,
     detect_video,
+    extract_frame_at_timestamp,
     extract_one_frame,
     resolve_local_video_path,
 )
@@ -241,9 +243,23 @@ class WebhookRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Webhook-Secret")
         self.end_headers()
         self.wfile.write(body)
-        _log(f"📤 [HTTP] {self._client_ip()} <- {status_code} Response: {json.dumps(data)}")
+        log_preview = json.dumps(data)
+        if len(log_preview) > 200:
+            log_preview = log_preview[:200] + "...}"
+        _log(f"📤 [HTTP] {self._client_ip()} <- {status_code} Response: {log_preview}")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Webhook-Secret")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.end_headers()
 
     def _is_authorized(self) -> bool:
         expected_secret = self.server.secret
@@ -273,16 +289,26 @@ class WebhookRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         _log(f"🔍 [HTTP] {self._client_ip()} -> GET {self.path}")
-        if parsed.path in ("/", "/health", "/status"):
+        if parsed.path in ("/", "/health", "/status", "/api/health", "/api/status"):
             uptime = round(time.time() - _start_time, 1)
+            immich_ok = False
+            immich_version = None
+            try:
+                immich_version = self.server.client.ping()
+                immich_ok = True
+            except Exception as e:
+                immich_version = {"error": str(e)}
+
             self._send_json(
                 200,
                 {
                     "status": "ok",
-                    "service": "immich-static-webhook",
+                    "service": "immich-static-server",
                     "uptime_seconds": uptime,
                     "queue_size": self.server.worker_queue.qsize(),
                     "library_mount": str(self.server.folder) if self.server.folder else None,
+                    "immich_connected": immich_ok,
+                    "immich_version": immich_version,
                 },
             )
         else:
@@ -298,6 +324,7 @@ class WebhookRequestHandler(BaseHTTPRequestHandler):
             "/webhook/pull", "/webhook/pull/",
             "/webhook/album", "/webhook/album/",
             "/webhook/detect", "/webhook/detect/",
+            "/api/extract-frame", "/api/extract-frame/",
         )
         if parsed.path not in valid_paths:
             self._send_json(404, {"error": f"Endpoint not found: {parsed.path}"})
@@ -329,6 +356,149 @@ class WebhookRequestHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw_body)
         except Exception as e:
             self._send_json(400, {"error": f"Malformed JSON: {e}"})
+            return
+
+        # On-demand frame extraction endpoint for browser extension and API clients
+        if parsed.path in ("/api/extract-frame", "/api/extract-frame/"):
+            aid = str(payload.get("asset_id") or payload.get("assetId") or payload.get("id") or "")
+            if not aid:
+                self._send_json(400, {"status": "error", "error": "Missing 'asset_id' in request body"})
+                return
+
+            try:
+                timestamp = float(payload.get("timestamp", 0.0))
+            except (ValueError, TypeError):
+                timestamp = 0.0
+
+            mode = str(payload.get("mode", "exact")).lower()
+            if mode not in ("exact", "smart_sharp"):
+                mode = "exact"
+
+            try:
+                window_s = float(payload.get("window_s", 0.5))
+            except (ValueError, TypeError):
+                window_s = 0.5
+
+            fmt = str(payload.get("format", "jpg")).lower()
+            if fmt not in ("jpg", "jpeg", "png"):
+                fmt = "jpg"
+
+            try:
+                quality = int(payload.get("quality", 95))
+            except (ValueError, TypeError):
+                quality = 95
+
+            upload_to_immich = bool(payload.get("upload_to_immich", False))
+            target_album_id = payload.get("target_album_id") or payload.get("album_id")
+
+            _log(f"🎬 [EXTRACT-API] Extracting frame from asset '{aid}' at {timestamp:.3f}s (mode={mode}, upload={upload_to_immich})...")
+
+            # 1. Fetch asset metadata from Immich API
+            try:
+                asset_info = self.server.client.get_asset_info(aid)
+            except Exception as e:
+                _log(f"❌ [EXTRACT-API] Failed to get asset metadata from Immich: {e}")
+                self._send_json(404, {"status": "error", "error": f"Asset '{aid}' not found or Immich error: {e}"})
+                return
+
+            if not asset_info or not isinstance(asset_info, dict):
+                self._send_json(404, {"status": "error", "error": f"Asset '{aid}' not found in Immich"})
+                return
+
+            # 2. Resolve video path on local storage (or download if remote)
+            video_path = resolve_asset_file_path(
+                asset_info,
+                self.server.folder,
+                self.server.remote_prefix,
+                self.server.local_prefix,
+            )
+
+            temp_download_dir = None
+            if not video_path or not video_path.is_file():
+                _log(f"⬇️  [EXTRACT-API] Local mount not found; downloading original video for '{aid}'...")
+                temp_download_dir = tempfile.TemporaryDirectory(prefix="immich_extract_vid_")
+                download_dest = Path(temp_download_dir.name) / (asset_info.get("originalFileName") or f"{aid}.mp4")
+                try:
+                    video_path = self.server.client.download_asset(aid, download_dest)
+                except Exception as e:
+                    if temp_download_dir:
+                        temp_download_dir.cleanup()
+                    _log(f"❌ [EXTRACT-API] Failed to download video: {e}")
+                    self._send_json(500, {"status": "error", "error": f"Failed to acquire video for asset {aid}: {e}"})
+                    return
+
+            try:
+                # 3. Determine output path
+                extract_base_dir = self.server.extract_dir or (Path("./extracted_frames").resolve())
+                extract_base_dir.mkdir(parents=True, exist_ok=True)
+                orig_name = asset_info.get("originalFileName") or f"asset_{aid}"
+                stem = Path(orig_name).stem
+                out_filename = f"{stem}_{int(timestamp * 1000)}.{fmt}"
+                out_path = extract_base_dir / out_filename
+
+                # 4. Extract frame
+                extract_res = extract_frame_at_timestamp(
+                    video_path=video_path,
+                    out_path=out_path,
+                    timestamp_s=timestamp,
+                    mode=mode,
+                    window_s=window_s,
+                    fmt=fmt,
+                    quality=quality,
+                    original_file_name=orig_name,
+                    date_hint=asset_info.get("fileCreatedAt"),
+                    metadata_hint=asset_info,
+                )
+
+                if extract_res.get("status") != "ok":
+                    self._send_json(500, {"status": "error", "error": extract_res.get("status", "extraction failed")})
+                    return
+
+                # 5. Read image bytes and encode as base64
+                with open(out_path, "rb") as f:
+                    img_bytes = f.read()
+                b64_str = base64.b64encode(img_bytes).decode("ascii")
+                mime_type = "image/png" if fmt == "png" else "image/jpeg"
+                data_uri = f"data:{mime_type};base64,{b64_str}"
+
+                # 6. Optional auto-upload to Immich
+                uploaded_dto = None
+                if upload_to_immich:
+                    _log(f"☁️  [EXTRACT-API] Uploading extracted frame '{out_filename}' to Immich...")
+                    try:
+                        uploaded_dto = self.server.client.upload_asset(
+                            out_path,
+                            created_at=asset_info.get("fileCreatedAt"),
+                        )
+                        if uploaded_dto and "id" in uploaded_dto and target_album_id:
+                            self.server.client.add_assets_to_album(str(target_album_id), [uploaded_dto["id"]])
+                            _log(f"📁 [EXTRACT-API] Added uploaded frame to album '{target_album_id}'.")
+                    except Exception as e:
+                        _log(f"⚠️  [EXTRACT-API] Immich upload failed: {e}")
+                        uploaded_dto = {"error": str(e)}
+
+                response_data = {
+                    "status": "ok",
+                    "asset_id": aid,
+                    "original_file_name": orig_name,
+                    "timestamp_s": extract_res.get("timestamp_s", timestamp),
+                    "sharpness": extract_res.get("sharpness", 0.0),
+                    "width": extract_res.get("width", 0),
+                    "height": extract_res.get("height", 0),
+                    "mode": mode,
+                    "format": fmt,
+                    "image_data": data_uri,
+                    "output_path": str(out_path),
+                    "uploaded_asset": uploaded_dto,
+                }
+                _log(f"✅ [EXTRACT-API] Successfully extracted frame (sharpness: {extract_res.get('sharpness')})")
+                self._send_json(200, response_data)
+            finally:
+                if temp_download_dir:
+                    try:
+                        temp_download_dir.cleanup()
+                    except Exception:
+                        pass
             return
 
         asset_ids, asset_data, _ = extract_webhook_event_info(payload)

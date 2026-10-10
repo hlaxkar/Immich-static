@@ -1,0 +1,155 @@
+/**
+ * Immich Static Companion — Popup Stylesheet
+ */
+
+:root {
+  --bg-main: #0f172a;
+  --bg-card: #1e293b;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --accent-blue: #3b82f6;
+  --accent-green: #10b981;
+  --accent-red: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  width: 310px;
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  padding: 16px;
+}
+
+.pop-header {
+  margin-bottom: 14px;
+}
+
+.pop-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pop-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+.pop-brand h2 {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.pop-ver {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pop-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.pop-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.pop-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.pop-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.pop-ind-ok { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green); }
+.pop-ind-err { background: var(--accent-red); box-shadow: 0 0 6px var(--accent-red); }
+.pop-ind-off { background: #64748b; }
+
+.pop-card-body {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding-left: 16px;
+  word-break: break-all;
+}
+
+.pop-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.pop-btn {
+  flex: 1;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-align: center;
+}
+
+.pop-btn-primary {
+  background: var(--accent-blue);
+  color: #ffffff;
+  border: 1px solid #2563eb;
+}
+
+.pop-btn-primary:hover {
+  background: #2563eb;
+}
+
+.pop-btn-outline {
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  border: 1px solid var(--border-color);
+}
+
+.pop-btn-outline:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pop-footer {
+  border-top: 1px solid var(--border-color);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pop-hotkey-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pop-hotkey-row code {
+  background: rgba(255, 255, 255, 0.1);
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: #cbd5e1;
+}

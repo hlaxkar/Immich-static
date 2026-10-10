@@ -147,6 +147,8 @@ def run_tests():
                 return len(aids), aids
             def find_parent_motion_photo(self, vid, orig_name=None):
                 return None
+            def upload_asset(self, file_path, created_at=None):
+                return {"id": "uploaded-asset-uuid-789", "originalFileName": Path(file_path).name}
 
         mock_client = MockImmichClient()
         server = WebhookServer(
@@ -393,6 +395,97 @@ def run_tests():
         pull_server.shutdown()
         pull_server.server_close()
         print("✅ On-demand /webhook/pull verified end-to-end!")
+
+        # Test 12: Precision Frame Extraction Endpoint (/api/extract-frame) & Status API (/api/status)
+        print("\n--- Test 12: Precision Frame Extraction Endpoint & Status API ---")
+        api_client = MockImmichClient()
+        api_server = WebhookServer(
+            ("127.0.0.1", 0),
+            WebhookRequestHandler,
+            client=api_client,
+            ckpt=ckpt,
+            thresholds=thresholds,
+            folder=TEST_DIR,
+            remote_prefix=None,
+            local_prefix=None,
+            secret="test-secret-456",
+            extract_dir=TEST_DIR / "api_frames",
+        )
+        api_port = api_server.server_address[1]
+        api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+        api_thread.start()
+
+        # 1. Test /api/status
+        req_status = urllib.request.Request(f"http://127.0.0.1:{api_port}/api/status")
+        with urllib.request.urlopen(req_status, timeout=5) as resp:
+            assert resp.status == 200
+            s_data = json.loads(resp.read().decode())
+            assert s_data["status"] == "ok"
+            assert s_data["immich_connected"] is True
+            print("   • GET /api/status: OK (immich_connected=True)")
+
+        # 2. Test OPTIONS preflight for CORS
+        req_opt = urllib.request.Request(f"http://127.0.0.1:{api_port}/api/extract-frame", method="OPTIONS")
+        with urllib.request.urlopen(req_opt, timeout=5) as resp:
+            assert resp.status == 204
+            assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+            assert "POST" in resp.headers.get("Access-Control-Allow-Methods", "")
+            print("   • OPTIONS /api/extract-frame: OK (CORS headers verified)")
+
+        # 3. Test POST /api/extract-frame (Exact seek + Auto-upload + Album)
+        extract_payload = json.dumps({
+            "asset_id": "test-video-asset-uuid-123",
+            "timestamp": 2.5,
+            "mode": "exact",
+            "format": "jpg",
+            "quality": 95,
+            "upload_to_immich": True,
+            "target_album_id": "test-album-xyz",
+        }).encode("utf-8")
+        req_extract = urllib.request.Request(
+            f"http://127.0.0.1:{api_port}/api/extract-frame",
+            data=extract_payload,
+            headers={"Content-Type": "application/json", "X-Webhook-Secret": "test-secret-456"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_extract, timeout=10) as resp:
+            assert resp.status == 200
+            ext_data = json.loads(resp.read().decode())
+            assert ext_data["status"] == "ok"
+            assert ext_data["asset_id"] == "test-video-asset-uuid-123"
+            assert ext_data["mode"] == "exact"
+            assert ext_data["image_data"].startswith("data:image/jpeg;base64,")
+            assert ext_data["uploaded_asset"]["id"] == "uploaded-asset-uuid-789"
+            assert "test-album-xyz" in api_client.album_added or "uploaded-asset-uuid-789" in api_client.album_added
+            assert Path(ext_data["output_path"]).exists()
+            print("   • POST /api/extract-frame (exact + upload + album): OK")
+
+        # 4. Test POST /api/extract-frame (Smart Sharp mode)
+        sharp_payload = json.dumps({
+            "asset_id": "test-video-asset-uuid-123",
+            "timestamp": 3.0,
+            "mode": "smart_sharp",
+            "window_s": 0.5,
+            "format": "jpg",
+        }).encode("utf-8")
+        req_sharp = urllib.request.Request(
+            f"http://127.0.0.1:{api_port}/api/extract-frame",
+            data=sharp_payload,
+            headers={"Content-Type": "application/json", "X-Webhook-Secret": "test-secret-456"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_sharp, timeout=10) as resp:
+            assert resp.status == 200
+            sharp_data = json.loads(resp.read().decode())
+            assert sharp_data["status"] == "ok"
+            assert sharp_data["mode"] == "smart_sharp"
+            assert sharp_data["sharpness"] > 0
+            assert sharp_data["image_data"].startswith("data:image/jpeg;base64,")
+            print("   • POST /api/extract-frame (smart_sharp): OK")
+
+        api_server.shutdown()
+        api_server.server_close()
+        print("✅ Precision frame extraction endpoint and status API verified end-to-end!")
 
         print("\n========================================")
         print("🎉 ALL TESTS PASSED SUCCESSFULLY!")

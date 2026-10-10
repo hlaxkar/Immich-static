@@ -1,0 +1,293 @@
+/**
+ * Immich Static Companion — Options Page Stylesheet
+ */
+
+:root {
+  --bg-main: #0b0f17;
+  --bg-card: #151d2c;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --accent-blue: #3b82f6;
+  --accent-blue-hover: #2563eb;
+  --accent-green: #10b981;
+  --accent-red: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  line-height: 1.5;
+  padding: 32px 16px;
+}
+
+.opt-container {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.opt-header {
+  margin-bottom: 28px;
+}
+
+.opt-brand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.opt-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+}
+
+.opt-brand h1 {
+  font-size: 24px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.opt-subtitle {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.opt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.opt-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.opt-card h2 {
+  font-size: 17px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  color: #f1f5f9;
+}
+
+.opt-field {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.opt-field label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #cbd5e1;
+}
+
+.opt-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+input[type="text"],
+input[type="url"],
+input[type="password"],
+select {
+  width: 100%;
+  padding: 9px 12px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: #f8fafc;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent-blue);
+}
+
+.opt-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.opt-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.opt-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.opt-btn-action {
+  background: rgba(59, 130, 246, 0.15);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.opt-btn-action:hover {
+  background: var(--accent-blue);
+  color: #ffffff;
+}
+
+.opt-btn-secondary {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-color);
+  color: #e2e8f0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.opt-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.opt-btn-primary {
+  background: var(--accent-blue);
+  border: 1px solid var(--accent-blue-hover);
+  color: #ffffff;
+  padding: 10px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.opt-btn-primary:hover {
+  background: var(--accent-blue-hover);
+}
+
+.opt-checkbox-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.opt-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.opt-checkbox-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.opt-status-text {
+  font-size: 13px;
+}
+
+.opt-ok { color: var(--accent-green); }
+.opt-err { color: var(--accent-red); }
+.opt-loading { color: #f59e0b; }
+
+/* Pinned albums list */
+.opt-pinned-list {
+  list-style: none;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.opt-pinned-empty {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-style: italic;
+  padding: 8px 0;
+}
+
+.opt-pinned-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.opt-key-badge {
+  background: rgba(59, 130, 246, 0.25);
+  color: #bfdbfe;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.opt-album-name {
+  flex: 1;
+  font-size: 14px;
+  color: #f1f5f9;
+}
+
+.opt-item-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.opt-icon-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-color);
+  color: #cbd5e1;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  font-size: 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.opt-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.opt-del-btn:hover {
+  background: var(--accent-red);
+  color: #ffffff;
+}
+
+.opt-footer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 8px;
+  padding-bottom: 24px;
+}

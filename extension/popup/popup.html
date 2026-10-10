@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Immich Static Companion</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="pop-container">
+    <header class="pop-header">
+      <div class="pop-brand">
+        <img src="../icons/icon48.png" alt="Logo" class="pop-logo">
+        <div>
+          <h2>Immich Static</h2>
+          <span class="pop-ver">v1.0.0 Companion</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- STATUS CARDS -->
+    <section class="pop-cards">
+      <!-- Immich Card -->
+      <div class="pop-card">
+        <div class="pop-card-header">
+          <span class="pop-indicator" id="immichIndicator"></span>
+          <strong>Immich Server</strong>
+        </div>
+        <div class="pop-card-body" id="immichDetails">
+          Checking connection...
+        </div>
+      </div>
+
+      <!-- Backend Card -->
+      <div class="pop-card">
+        <div class="pop-card-header">
+          <span class="pop-indicator" id="backendIndicator"></span>
+          <strong>Static Backend</strong>
+        </div>
+        <div class="pop-card-body" id="backendDetails">
+          Checking daemon...
+        </div>
+      </div>
+    </section>
+
+    <!-- QUICK ACTIONS -->
+    <div class="pop-actions">
+      <button type="button" id="pullBtn" class="pop-btn pop-btn-outline" title="Pull Immich album decisions into local SQLite checkpoint">
+        🔄 Sync / Pull Albums
+      </button>
+      <button type="button" id="optionsBtn" class="pop-btn pop-btn-primary">
+        ⚙️ Settings
+      </button>
+    </div>
+
+    <!-- HOTKEY CHEATSHEET -->
+    <footer class="pop-footer">
+      <div class="pop-hotkey-row">
+        <span><code>,</code> / <code>.</code></span>
+        <span>Step 1 frame backward / forward</span>
+      </div>
+      <div class="pop-hotkey-row">
+        <span><code>1</code>–<code>9</code></span>
+        <span>Quick-add to Pinned Albums</span>
+      </div>
+    </footer>
+  </div>
+
+  <script src="../shared/immich-api.js"></script>
+  <script src="../shared/backend-api.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

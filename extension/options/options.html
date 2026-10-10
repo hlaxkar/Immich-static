@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Immich Static Companion — Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="opt-container">
+    <header class="opt-header">
+      <div class="opt-brand">
+        <img src="../icons/icon48.png" alt="Logo" class="opt-logo">
+        <div>
+          <h1>Immich Static Companion</h1>
+          <p class="opt-subtitle">Configure Immich connection, backend frame extractor, and pinned albums.</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="opt-main">
+      <!-- 1. IMMICH CONNECTION -->
+      <section class="opt-card">
+        <h2>🌐 Immich Server Connection</h2>
+        <div class="opt-field">
+          <label for="immichUrl">Immich Web URL</label>
+          <input type="url" id="immichUrl" placeholder="http://localhost:2283 or https://photos.domain.com">
+          <span class="opt-hint">The base URL of your running Immich web instance.</span>
+        </div>
+        <div class="opt-field">
+          <label for="immichApiKey">Immich API Key</label>
+          <div class="opt-input-row">
+            <input type="password" id="immichApiKey" placeholder="Your Immich user API key">
+            <button type="button" id="toggleKeyBtn" class="opt-btn-secondary">Show</button>
+          </div>
+          <span class="opt-hint">Generate one in Immich Web UI &rarr; Account Settings &rarr; API Keys.</span>
+        </div>
+        <div class="opt-actions-row">
+          <button type="button" id="testImmichBtn" class="opt-btn-action">Test Immich Connection</button>
+          <span id="immichTestStatus" class="opt-status-text"></span>
+        </div>
+      </section>
+
+      <!-- 2. BACKEND CONNECTION -->
+      <section class="opt-card">
+        <h2>⚙️ immich-static Backend Daemon</h2>
+        <div class="opt-field">
+          <label for="backendUrl">Backend Server URL</label>
+          <input type="url" id="backendUrl" placeholder="http://localhost:8080">
+          <span class="opt-hint">The address of `immich-static serve` (handles 4K seek, FFmpeg, and EXIF sync).</span>
+        </div>
+        <div class="opt-field">
+          <label for="backendSecret">Webhook / API Secret Token (Optional)</label>
+          <input type="password" id="backendSecret" placeholder="WEBHOOK_SECRET token if configured in .env">
+        </div>
+        <div class="opt-actions-row">
+          <button type="button" id="testBackendBtn" class="opt-btn-action">Test Backend Connection</button>
+          <span id="backendTestStatus" class="opt-status-text"></span>
+        </div>
+      </section>
+
+      <!-- 3. PINNED ALBUMS MANAGER -->
+      <section class="opt-card">
+        <h2>📁 Pinned Albums (Quick-Add Toolbar & Hotkeys 1–9)</h2>
+        <p class="opt-hint">Pinned albums appear as 1-click buttons on the viewer toolbar and map to numeric keys 1–9.</p>
+
+        <div class="opt-input-row opt-album-add-row">
+          <select id="albumSelectDropdown">
+            <option value="">-- Load/Select Immich Album --</option>
+          </select>
+          <button type="button" id="addPinnedAlbumBtn" class="opt-btn-secondary">+ Pin Album</button>
+        </div>
+
+        <ul id="pinnedAlbumsList" class="opt-pinned-list">
+          <!-- Dynamically populated -->
+        </ul>
+      </section>
+
+      <!-- 4. EXTRACTION PREFERENCES -->
+      <section class="opt-card">
+        <h2>📸 Precision Frame Extraction Preferences</h2>
+        <div class="opt-grid-2">
+          <div class="opt-field">
+            <label for="extractMode">Default Extraction Mode</label>
+            <select id="extractMode">
+              <option value="exact">Exact Paused Timestamp</option>
+              <option value="smart_sharp">Smart Sharp Frame (±0.5s scan)</option>
+            </select>
+          </div>
+          <div class="opt-field">
+            <label for="extractFormat">Image Format</label>
+            <select id="extractFormat">
+              <option value="jpg">JPEG (Quality 95 with complete EXIF)</option>
+              <option value="png">PNG (Lossless with PNG text chunks)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="opt-field">
+          <label>Post-Extraction Actions</label>
+          <div class="opt-checkbox-group">
+            <label class="opt-checkbox-label">
+              <input type="checkbox" id="actionDownload" checked>
+              <span>Download frame to computer</span>
+            </label>
+            <label class="opt-checkbox-label">
+              <input type="checkbox" id="actionUpload" checked>
+              <span>Auto-upload to Immich as new photo (tagged <code>video:extracted</code>)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="opt-field" id="uploadAlbumRow">
+          <label for="uploadAlbumSelect">Target Album for Uploaded Frames (Optional)</label>
+          <select id="uploadAlbumSelect">
+            <option value="">-- Do not add to specific album --</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- 5. QUALITY OF LIFE TOGGLES -->
+      <section class="opt-card">
+        <h2>⚡ Shortcuts & Interface Customization</h2>
+        <div class="opt-checkbox-group">
+          <label class="opt-checkbox-label">
+            <input type="checkbox" id="enableHotkeys" checked>
+            <span>Enable frame stepping hotkeys (<code>,</code> and <code>.</code> for single frame, <code>Shift + ,/.</code> for 1s)</span>
+          </label>
+          <label class="opt-checkbox-label">
+            <input type="checkbox" id="enableSidebarRemove" checked>
+            <span>Enable sidebar <code>&times;</code> button on album chips to remove asset from album</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- SAVE FOOTER -->
+      <div class="opt-footer">
+        <button type="button" id="saveBtn" class="opt-btn-primary">Save Settings</button>
+        <span id="saveStatus" class="opt-status-text"></span>
+      </div>
+    </main>
+  </div>
+
+  <script src="../shared/immich-api.js"></script>
+  <script src="../shared/backend-api.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
