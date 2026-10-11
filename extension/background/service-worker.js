@@ -6,7 +6,7 @@
 const DEFAULT_CONFIG = {
   immichUrl: "http://localhost:2283",
   immichApiKey: "",
-  backendUrl: "http://localhost:8080",
+  backendUrl: "http://localhost:9001",
   backendSecret: "",
   pinnedAlbums: [],
   extractMode: "exact", // "exact" | "smart_sharp"

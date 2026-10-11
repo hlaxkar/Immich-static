@@ -1,8 +1,8 @@
 /**
  * Immich Static Companion — Content Script Coordinator
- * Injects UI elements into Immich Web UI:
- * 1. Video frame extraction buttons (Exact seek & Smart Sharp)
- * 2. Pinned album quick-add bar
+ * Integrates into Immich Web UI:
+ * 1. Top action bar icon buttons into [data-testid="asset-viewer-navbar-actions"]
+ * 2. Right-side info bar "Quick Add to Album" section
  * 3. Sidebar album chips "×" removal buttons
  */
 
@@ -14,13 +14,13 @@ class ImmichCompanionApp {
     this.shortcuts = null;
     this.currentAssetId = null;
     this.observer = null;
+    this.pollInterval = null;
     this.lastUrl = location.href;
-    this.injectedToolbar = null;
     this.isActivated = false;
+    this.assetAlbumCache = new Map();
   }
 
   async init() {
-    // Read local configuration with fallback to sync storage
     const localRes = await chrome.storage.local.get(["config"]);
     if (localRes.config) {
       this.config = localRes.config;
@@ -29,33 +29,7 @@ class ImmichCompanionApp {
       this.config = syncRes.config || {};
     }
 
-    // Origin & Instance Gatekeeper: Verify if this tab is an Immich instance
-    if (!this._isImmichInstance()) {
-      // Listen for storage changes in case user sets this URL in options
-      chrome.storage.onChanged.addListener((changes) => {
-        if (changes.config && this._isImmichInstance()) {
-          this._activate();
-        }
-      });
-      return;
-    }
-
     this._activate();
-  }
-
-  _isImmichInstance() {
-    if (this.config?.immichUrl) {
-      try {
-        const targetOrigin = new URL(this.config.immichUrl).origin;
-        if (location.origin === targetOrigin) return true;
-      } catch (_) {}
-    }
-
-    // Heuristics for self-hosted instances / custom ports
-    if (document.querySelector('meta[name="application-name"][content="Immich"]')) return true;
-    if (document.querySelector('link[rel*="icon"][href*="immich"]')) return true;
-    if (document.title && document.title.toLowerCase().includes("immich")) return true;
-    return false;
   }
 
   _activate() {
@@ -70,8 +44,16 @@ class ImmichCompanionApp {
       this.shortcuts.attach();
     }
 
-    // Set up throttled mutation observer to detect route changes & modal opens
+    // Clean up any legacy floating toolbars
+    const oldToolbar = document.getElementById("ist-viewer-toolbar");
+    if (oldToolbar) oldToolbar.remove();
+
+    // Set up mutation observer to detect route changes & modal opens
     this._setupObserver();
+
+    // Secondary periodic poll (every 600ms) to guarantee injection even during async renders
+    if (this.pollInterval) clearInterval(this.pollInterval);
+    this.pollInterval = setInterval(() => this.renderAll(), 600);
 
     // Listen for storage changes to hot-reload config
     chrome.storage.onChanged.addListener((changes) => {
@@ -79,11 +61,11 @@ class ImmichCompanionApp {
         this.config = changes.config.newValue;
         if (this.immichApi) this.immichApi.config = this.config;
         if (this.backendApi) this.backendApi.config = this.config;
-        this._rebuildToolbar();
+        this.renderAll();
       }
     });
 
-    console.log("📸 Immich Static Companion active on Immich instance.");
+    console.log("🚀 [Immich Static Companion] Active and monitoring for [data-testid='asset-viewer-navbar-actions'].");
     this.renderAll();
   }
 
@@ -92,206 +74,259 @@ class ImmichCompanionApp {
     let rafId = null;
 
     this.observer = new MutationObserver(() => {
-      // Route / URL changes
+      // URL changes
       if (location.href !== this.lastUrl) {
         this.lastUrl = location.href;
         if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => this.renderAll(), 150);
+        debounceTimer = setTimeout(() => this.renderAll(), 80);
         return;
       }
 
-      // Throttled DOM updates via requestAnimationFrame to avoid scrolling jank
+      // Throttled DOM updates
       if (!rafId) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          this._checkSidebarAlbumChips();
-          this._checkViewerVideo();
+          this.renderAll();
         });
       }
     });
 
-    this.observer.observe(document.body, {
+    this.observer.observe(document.body || document.documentElement, {
       childList: true,
       subtree: true,
       attributes: false,
     });
   }
 
+  isAssetViewerOpen() {
+    return !!document.querySelector('[data-testid="asset-viewer-navbar-actions"]');
+  }
+
   getCurrentAssetId() {
+    if (!this.isAssetViewerOpen()) return null;
+
     // 1. From URL pathname /photos/<uuid>
     const match = location.pathname.match(/\/photos\/([a-zA-Z0-9-]+)/);
-    if (match && match[1]) {
-      return match[1];
-    }
+    if (match && match[1]) return match[1];
 
     // 2. From URL pathname /albums/<albumId>/photos/<assetId>
     const albumMatch = location.pathname.match(/\/albums\/[a-zA-Z0-9-]+\/photos\/([a-zA-Z0-9-]+)/);
-    if (albumMatch && albumMatch[1]) {
-      return albumMatch[1];
-    }
+    if (albumMatch && albumMatch[1]) return albumMatch[1];
 
-    // 3. From URL query param ?assetId=<id> (widely used in Immich Web modal routing)
+    // 3. From URL query param ?assetId=<id> or ?id=<id>
     try {
       const searchParams = new URLSearchParams(location.search);
-      const assetIdParam = searchParams.get("assetId");
-      if (assetIdParam && /^[a-zA-Z0-9-]+$/.test(assetIdParam)) {
-        return assetIdParam;
-      }
+      const assetIdParam = searchParams.get("assetId") || searchParams.get("id");
+      if (assetIdParam && /^[a-zA-Z0-9-]+$/.test(assetIdParam)) return assetIdParam;
     } catch (_) {}
 
-    // 4. Fallback: query strictly within an open viewer dialog/modal
-    const viewerModal = document.querySelector('[role="dialog"], .immich-viewer, [data-viewer-container], #immich-asset-viewer');
-    if (viewerModal) {
-      const mediaEl = viewerModal.querySelector('img[src*="/api/assets/"], video[src*="/api/assets/"], source[src*="/api/assets/"]');
-      if (mediaEl && mediaEl.src) {
-        const srcMatch = mediaEl.src.match(/\/api\/assets\/([a-zA-Z0-9-]+)/);
-        if (srcMatch && srcMatch[1]) return srcMatch[1];
-      }
+    // 4. From Download link directly inside asset-viewer-navbar-actions
+    const navbarDl = document.querySelector('[data-testid="asset-viewer-navbar-actions"] a[href*="/api/assets/"]');
+    if (navbarDl) {
+      const href = navbarDl.getAttribute("href") || "";
+      const dlMatch = href.match(/\/api\/assets\/([a-zA-Z0-9-]+)/);
+      if (dlMatch && dlMatch[1]) return dlMatch[1];
     }
 
+    // 5. From active video element on screen
+    const mediaEl = document.querySelector('video[src*="/api/assets/"], video source[src*="/api/assets/"]');
+    if (mediaEl) {
+      const src = mediaEl.currentSrc || mediaEl.src || mediaEl.getAttribute("src") || "";
+      const srcMatch = src.match(/\/api\/assets\/([a-zA-Z0-9-]+)/);
+      if (srcMatch && srcMatch[1]) return srcMatch[1];
+    }
+
+    // 6. From any download link on page (href="/api/assets/<id>/original")
+    const downloadLink = document.querySelector('a[href*="/api/assets/"]');
+    if (downloadLink) {
+      const href = downloadLink.getAttribute("href") || "";
+      const dlMatch = href.match(/\/api\/assets\/([a-zA-Z0-9-]+)/);
+      if (dlMatch && dlMatch[1]) return dlMatch[1];
+    }
+
+    // 7. From any element with data-asset-id
+    const dataAsset = document.querySelector("[data-asset-id]");
+    if (dataAsset && dataAsset.dataset.assetId) return dataAsset.dataset.assetId;
+
+    return null;
+  }
+
+  _findActiveVideo() {
+    const videos = document.querySelectorAll("video");
+    for (const v of videos) {
+      const rect = v.getBoundingClientRect();
+      if (rect.width > 100 && rect.height > 100 && rect.top < window.innerHeight && rect.bottom > 0) {
+        return v;
+      }
+    }
     return null;
   }
 
   renderAll() {
-    const assetId = this.getCurrentAssetId();
-    this.currentAssetId = assetId;
+    // If asset viewer is NOT open (e.g. user is on /albums or main gallery), clean up all injected UI!
+    if (!this.isAssetViewerOpen()) {
+      const topActions = document.getElementById("ist-top-actions");
+      if (topActions) topActions.remove();
 
-    if (assetId) {
-      this._injectViewerToolbar(assetId);
-      this._checkSidebarAlbumChips();
-    } else {
-      this._removeViewerToolbar();
-    }
-  }
+      const oldSidebarCard = document.getElementById("ist-sidebar-pinned-albums");
+      if (oldSidebarCard) oldSidebarCard.remove();
 
-  _rebuildToolbar() {
-    this._removeViewerToolbar();
-    if (this.currentAssetId) {
-      this._injectViewerToolbar(this.currentAssetId);
-    }
-  }
+      const dropdown = document.getElementById("ist-album-dropdown-container");
+      if (dropdown) dropdown.remove();
 
-  // ─────────────────────────────────────────────
-  // 1. VIEWER ACTION TOOLBAR
-  // ─────────────────────────────────────────────
-
-  _injectViewerToolbar(assetId) {
-    if (document.getElementById("ist-viewer-toolbar")) {
-      this._updateToolbarVisibility();
+      document.querySelectorAll(".ist-album-remove-btn").forEach((b) => b.remove());
       return;
     }
 
-    const toolbar = document.createElement("div");
-    toolbar.id = "ist-viewer-toolbar";
-    toolbar.className = "ist-toolbar";
+    // Asset viewer is open: inject top navbar buttons & sidebar additions
+    this._injectTopActionButtons();
+    this._injectAlbumDropdown();
+    this._checkSidebarAlbumChips();
+  }
 
-    // Frame Extractor (if video is present or might be loaded)
-    const extractWrap = document.createElement("div");
-    extractWrap.className = "ist-toolbar-group ist-extract-group";
+  // ─────────────────────────────────────────────
+  // 1. TOP ACTION BAR INTEGRATION ([data-testid="asset-viewer-navbar-actions"])
+  // ─────────────────────────────────────────────
 
-    const extractBtn = document.createElement("button");
-    extractBtn.className = "ist-btn ist-btn-primary";
-    extractBtn.title = "Extract original quality frame at current video position";
-    extractBtn.innerHTML = `
-      <svg class="ist-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-        <circle cx="12" cy="13" r="4"></circle>
-      </svg>
-      <span class="ist-btn-text">Extract Frame</span>
-    `;
-    extractBtn.addEventListener("click", () => this.extractCurrentFrame("exact"));
+  _injectTopActionButtons() {
+    const container = document.querySelector('[data-testid="asset-viewer-navbar-actions"]');
+    if (!container) {
+      const existing = document.getElementById("ist-top-actions");
+      if (existing) existing.remove();
+      return;
+    }
 
-    const sharpBtn = document.createElement("button");
-    sharpBtn.className = "ist-btn ist-btn-secondary";
-    sharpBtn.title = "Smart Sharpness: samples ±0.5s to find the clearest, non-blurry frame";
-    sharpBtn.innerHTML = `<span>✨ Sharpest</span>`;
-    sharpBtn.addEventListener("click", () => this.extractCurrentFrame("smart_sharp"));
+    let group = document.getElementById("ist-top-actions");
 
-    extractWrap.appendChild(extractBtn);
-    extractWrap.appendChild(sharpBtn);
-    toolbar.appendChild(extractWrap);
+    // Strictly check if current active asset is a video
+    const video = this._findActiveVideo();
+    if (!video) {
+      // Current asset is NOT a video (e.g. photo/image) -> hide extract buttons completely!
+      if (group) group.style.display = "none";
+      return;
+    }
 
-    // Pinned Albums Quick-Add Row
-    const pinned = this.config?.pinnedAlbums || [];
-    if (pinned.length > 0) {
-      const albumGroup = document.createElement("div");
-      albumGroup.className = "ist-toolbar-group ist-albums-group";
+    if (!group) {
+      group = document.createElement("div");
+      group.id = "ist-top-actions";
+      group.className = "ist-top-group";
 
-      const label = document.createElement("span");
-      label.className = "ist-group-label";
-      label.textContent = "+ Album:";
-      albumGroup.appendChild(label);
-
-      pinned.forEach((album, index) => {
-        const btn = document.createElement("button");
-        btn.className = "ist-btn ist-btn-album";
-        btn.title = `Add to '${album.name}' (Hotkey: ${index + 1})`;
-        btn.innerHTML = `<span class="ist-hotkey-badge">${index + 1}</span> ${ToastManager.escapeHtml(album.name)}`;
-        btn.addEventListener("click", () => this.addCurrentAssetToAlbum(album.id, album.name));
-        albumGroup.appendChild(btn);
+      // 1. Camera button: Extract Frame (Exact paused timestamp)
+      const extractBtn = document.createElement("button");
+      extractBtn.id = "ist-btn-extract-exact";
+      extractBtn.className = "ist-top-btn";
+      extractBtn.type = "button";
+      extractBtn.title = "Extract Frame (Paused Position)";
+      extractBtn.setAttribute("aria-label", "Extract Frame");
+      extractBtn.innerHTML = `
+        <svg class="ist-top-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+          <circle cx="12" cy="13" r="3"/>
+        </svg>
+      `;
+      extractBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.extractCurrentFrame("exact", extractBtn);
       });
 
-      toolbar.appendChild(albumGroup);
+      // 2. Sparkles button: Smart Sharp Frame (±0.5s scan)
+      const sharpBtn = document.createElement("button");
+      sharpBtn.id = "ist-btn-extract-sharp";
+      sharpBtn.className = "ist-top-btn";
+      sharpBtn.type = "button";
+      sharpBtn.title = "Extract Sharpest Frame (±0.5s scan)";
+      sharpBtn.setAttribute("aria-label", "Extract Sharpest Frame");
+      sharpBtn.innerHTML = `
+        <svg class="ist-top-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z"/>
+          <path d="M5 3v4M3 5h4M19 17v4M17 19h4"/>
+        </svg>
+      `;
+      sharpBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.extractCurrentFrame("smart_sharp", sharpBtn);
+      });
+
+      group.appendChild(extractBtn);
+      group.appendChild(sharpBtn);
+      console.log("✨ [Immich Static Companion] Created action buttons for [data-testid='asset-viewer-navbar-actions']");
     }
 
-    document.body.appendChild(toolbar);
-    this.injectedToolbar = toolbar;
-    this._updateToolbarVisibility();
-  }
+    // Find the ideal insertion point inside [data-testid="asset-viewer-navbar-actions"]
+    // Target: right next to Download or Info icon
+    let refChild = null;
+    const dlOrInfo = container.querySelector(
+      'button[aria-label*="download" i], a[download], a[aria-label*="download" i], button[aria-label*="info" i], [title*="download" i], [title*="info" i]'
+    );
 
-  _checkViewerVideo() {
-    this._updateToolbarVisibility();
-  }
-
-  _findActiveVideo() {
-    const modal = document.querySelector('[role="dialog"], .immich-viewer, [data-viewer-container]');
-    if (modal) {
-      const v = modal.querySelector("video");
-      if (v) return v;
+    if (dlOrInfo) {
+      // Ascend to the direct child of container in case the button is nested in a tooltip/wrapper
+      let curr = dlOrInfo;
+      while (curr && curr.parentElement !== container) {
+        curr = curr.parentElement;
+      }
+      refChild = curr;
     }
-    const videos = document.querySelectorAll("video");
-    for (const v of videos) {
-      if (v.offsetParent !== null && !v.classList.contains("thumbnail-preview")) return v;
-    }
-    return null;
-  }
 
-  _updateToolbarVisibility() {
-    const toolbar = document.getElementById("ist-viewer-toolbar");
-    if (!toolbar) return;
-
-    const video = this._findActiveVideo();
-    const extractGroup = toolbar.querySelector(".ist-extract-group");
-    if (extractGroup) {
-      extractGroup.style.display = video ? "flex" : "none";
+    if (!refChild) {
+      refChild = container.children.length > 1 ? container.children[1] : container.firstElementChild;
     }
-  }
 
-  _removeViewerToolbar() {
-    const tb = document.getElementById("ist-viewer-toolbar");
-    if (tb && tb.parentNode) {
-      tb.parentNode.removeChild(tb);
+    // Ensure group is mounted inside container at refChild position
+    if (group.parentElement !== container) {
+      if (refChild && refChild.parentElement === container && refChild !== group) {
+        container.insertBefore(group, refChild);
+      } else {
+        container.appendChild(group);
+      }
     }
-    this.injectedToolbar = null;
+
+    group.style.display = "inline-flex";
   }
 
   // ─────────────────────────────────────────────
   // 2. FRAME EXTRACTION WORKFLOW
   // ─────────────────────────────────────────────
 
-  async extractCurrentFrame(mode = "exact") {
-    const assetId = this.getCurrentAssetId();
-    if (!assetId) {
-      window.toast.show({ message: "No active video asset found", type: "error" });
+  async extractCurrentFrame(mode = "exact", sourceBtn = null) {
+    const video = this._findActiveVideo();
+    if (!video) {
+      window.toast.show({
+        message: "No active video found on screen. Open a video to extract still frames.",
+        type: "error",
+      });
       return;
     }
 
-    const video = this._findActiveVideo();
-    const timestamp = video ? video.currentTime : 0.0;
+    let assetId = this.getCurrentAssetId();
+    if (!assetId) {
+      window.toast.show({
+        message: "Could not identify current asset ID. Please ensure the asset is open.",
+        type: "error",
+      });
+      return;
+    }
+
+    const timestamp = video.currentTime || 0.0;
+
+    // Loading spinner on button
+    let originalHtml = "";
+    if (sourceBtn) {
+      originalHtml = sourceBtn.innerHTML;
+      sourceBtn.disabled = true;
+      sourceBtn.innerHTML = `
+        <svg class="ist-top-icon ist-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle>
+          <path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"></path>
+        </svg>
+      `;
+    }
 
     const toastLoading = window.toast.show({
       message: mode === "smart_sharp"
-        ? `Scanning for sharpest calm frame near ${timestamp.toFixed(2)}s...`
+        ? `Scanning for sharpest frame near ${timestamp.toFixed(2)}s...`
         : `Extracting 4K original frame at ${timestamp.toFixed(2)}s...`,
       type: "loading",
       duration: 0,
@@ -312,7 +347,6 @@ class ImmichCompanionApp {
       if (toastLoading && toastLoading._dismiss) toastLoading._dismiss();
 
       if (res && res.status === "ok") {
-        // Trigger download if configured
         if (this.config?.actionDownload && res.image_data) {
           const ext = this.config?.extractFormat || "jpg";
           const fn = `${res.original_file_name ? res.original_file_name.replace(/\.[^/.]+$/, "") : "frame"}_${Math.round(res.timestamp_s * 1000)}.${ext}`;
@@ -323,7 +357,7 @@ class ImmichCompanionApp {
           });
         }
 
-        let msg = `Frame extracted at ${res.timestamp_s}s`;
+        let msg = `Extracted at ${res.timestamp_s}s`;
         if (res.sharpness) msg += ` (Sharpness: ${res.sharpness})`;
         if (res.uploaded_asset && res.uploaded_asset.id) msg += " & uploaded to Immich";
 
@@ -343,11 +377,301 @@ class ImmichCompanionApp {
         type: "error",
         duration: 5000,
       });
+    } finally {
+      if (sourceBtn && originalHtml) {
+        sourceBtn.disabled = false;
+        sourceBtn.innerHTML = originalHtml;
+      }
     }
   }
 
   // ─────────────────────────────────────────────
-  // 3. ALBUM OPERATIONS (ADD / REMOVE / UNDO)
+  // 3. RIGHT SIDEBAR "ADD TO ALBUM" SECTION
+  // ─────────────────────────────────────────────
+
+  _findInfoSidebar() {
+    if (!this.isAssetViewerOpen()) {
+      const existing = document.getElementById("ist-sidebar-pinned-albums");
+      if (existing) existing.remove();
+      return null;
+    }
+
+    const directCandidates = [
+      document.querySelector('[data-testid="asset-info"]'),
+      document.querySelector('[data-testid="info-panel"]'),
+      document.getElementById("asset-info"),
+      document.querySelector(".asset-info"),
+      document.querySelector(".info-panel"),
+    ];
+
+    for (const el of directCandidates) {
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        // Info sidebar is on the right half of the screen
+        if (rect.width > 120 && rect.right >= window.innerWidth * 0.45) return el;
+      }
+    }
+
+    // Search only for drawers docked on the right side of the screen (never match left main menu)
+    const drawers = document.querySelectorAll("aside, [role='complementary'], div");
+    for (const el of drawers) {
+      const rect = el.getBoundingClientRect();
+      if (
+        rect.right >= window.innerWidth - 20 &&
+        rect.left >= window.innerWidth * 0.45 &&
+        rect.width >= 200 &&
+        rect.width <= 650 &&
+        rect.height > 300
+      ) {
+        const text = (el.textContent || "").toLowerCase();
+        if (
+          text.includes("album") ||
+          text.includes("detail") ||
+          text.includes("info") ||
+          text.includes("description") ||
+          text.includes("metadata")
+        ) {
+          return el;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  _findInfoHeaderRow() {
+    // 1. Target the exact HTML structure provided by user:
+    // <section class="relative p-2"><div class="flex place-items-center gap-2"><button ... aria-label="Close">...</button> <p ...>Info</p></div>
+    const pElements = document.querySelectorAll("p, span, h2, h3");
+    for (const p of pElements) {
+      if ((p.textContent || "").trim() === "Info") {
+        const parent = p.parentElement;
+        if (
+          parent &&
+          (parent.classList.contains("place-items-center") ||
+            parent.classList.contains("items-center") ||
+            parent.closest(".relative.p-2") ||
+            parent.closest("aside"))
+        ) {
+          const rect = parent.getBoundingClientRect();
+          if (rect.right > window.innerWidth * 0.45) {
+            return { headerRow: parent, infoEl: p };
+          }
+        }
+      }
+    }
+
+    // 2. Search by close button in right-side drawer
+    const closeBtns = document.querySelectorAll('button[aria-label="Close"], button[title="Close"]');
+    for (const b of closeBtns) {
+      const rect = b.getBoundingClientRect();
+      if (rect.right > window.innerWidth * 0.45) {
+        const parent = b.parentElement;
+        if (parent) {
+          const infoEl = Array.from(parent.children).find((c) => (c.textContent || "").trim() === "Info") || b;
+          return { headerRow: parent, infoEl };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  _getAssetAlbumIds(assetId) {
+    if (!assetId) return new Set();
+
+    if (!this.assetAlbumCache) {
+      this.assetAlbumCache = new Map();
+    }
+
+    let albumIds = this.assetAlbumCache.get(assetId);
+    if (!albumIds) {
+      albumIds = new Set();
+      this.assetAlbumCache.set(assetId, albumIds);
+    }
+
+    // Inspect ONLY the Info drawer's specific "Albums" section (never query page globally)
+    const infoSidebar = this._findInfoSidebar();
+    if (infoSidebar) {
+      const headers = Array.from(infoSidebar.querySelectorAll("h1, h2, h3, h4, h5, p, span, div")).filter((el) => {
+        if (el.closest("#ist-album-dropdown-container")) return false;
+        const txt = (el.textContent || "").trim().toUpperCase();
+        return txt === "ALBUMS" || txt === "ALBUM";
+      });
+
+      for (const h of headers) {
+        const sec = h.closest("section, div");
+        if (sec && !sec.closest("#ist-album-dropdown-container")) {
+          const links = sec.querySelectorAll('a[href*="/albums/"]');
+          links.forEach((a) => {
+            if (a.closest("#ist-album-dropdown-container")) return;
+            const href = a.getAttribute("href") || "";
+            const m = href.match(/\/albums\/([a-zA-Z0-9-]+)/);
+            if (m && m[1]) {
+              albumIds.add(m[1]);
+            }
+          });
+        }
+      }
+    }
+
+    return albumIds;
+  }
+
+  _injectAlbumDropdown() {
+    // 1. Remove legacy card if present
+    const oldCard = document.getElementById("ist-sidebar-pinned-albums");
+    if (oldCard) oldCard.remove();
+
+    // 2. Locate the Info drawer header row right next to the Info text
+    const target = this._findInfoHeaderRow();
+    if (!target) {
+      const existing = document.getElementById("ist-album-dropdown-container");
+      if (existing) existing.remove();
+      return;
+    }
+
+    const { headerRow, infoEl } = target;
+    let container = document.getElementById("ist-album-dropdown-container");
+
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "ist-album-dropdown-container";
+      container.className = "ist-album-dropdown-container";
+
+      const triggerBtn = document.createElement("button");
+      triggerBtn.id = "ist-album-dropdown-trigger";
+      triggerBtn.className = "ist-album-dropdown-trigger";
+      triggerBtn.type = "button";
+      triggerBtn.setAttribute("aria-label", "Add to Album");
+      triggerBtn.title = "Add to Album (Hover for list, Hotkeys 1–9)";
+      triggerBtn.innerHTML = `
+        <svg class="ist-dropdown-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
+          <line x1="12" y1="13" x2="12" y2="17"/>
+          <line x1="10" y1="15" x2="14" y2="15"/>
+        </svg>
+        <span>+ Album</span>
+        <svg class="ist-dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m6 9 6 6 6-6"/>
+        </svg>
+      `;
+
+      // Allow click toggle as well as hover
+      triggerBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        container.classList.toggle("ist-open");
+      });
+
+      const menu = document.createElement("div");
+      menu.id = "ist-album-dropdown-menu";
+      menu.className = "ist-album-dropdown-menu";
+
+      container.appendChild(triggerBtn);
+      container.appendChild(menu);
+
+      // Close dropdown when clicking outside
+      document.addEventListener("click", (e) => {
+        if (!container.contains(e.target)) {
+          container.classList.remove("ist-open");
+        }
+      });
+    }
+
+    // Ensure container sits inside headerRow right next to infoEl
+    if (container.parentElement !== headerRow) {
+      if (infoEl && infoEl.parentElement === headerRow) {
+        headerRow.insertBefore(container, infoEl.nextSibling);
+      } else {
+        headerRow.appendChild(container);
+      }
+    }
+
+    // Render / update menu items
+    const menu = container.querySelector("#ist-album-dropdown-menu");
+    if (menu) {
+      this._renderAlbumDropdownMenu(menu);
+    }
+  }
+
+  _renderAlbumDropdownMenu(menu) {
+    const assetId = this.getCurrentAssetId();
+    const currentAlbumIds = this._getAssetAlbumIds(assetId);
+    const pinned = this.config?.pinnedAlbums || [];
+
+    let html = `
+      <div class="ist-dropdown-header">
+        <span>Quick Add to Album</span>
+        <span>Keys 1–9</span>
+      </div>
+    `;
+
+    if (pinned.length === 0) {
+      html += `
+        <div class="ist-dropdown-empty">
+          <span>No pinned albums configured.</span>
+          <button type="button" class="ist-dropdown-settings-link" id="ist-btn-open-settings">Open Settings &rarr;</button>
+        </div>
+      `;
+      menu.innerHTML = html;
+      const btn = menu.querySelector("#ist-btn-open-settings");
+      if (btn) {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          chrome.runtime.openOptionsPage();
+        });
+      }
+      return;
+    }
+
+    html += `<div class="ist-dropdown-list"></div>`;
+    html += `
+      <div class="ist-dropdown-footer">
+        <button type="button" class="ist-dropdown-settings-link" id="ist-btn-open-settings">⚙ Manage Pinned Albums</button>
+      </div>
+    `;
+    menu.innerHTML = html;
+
+    const btnSettings = menu.querySelector("#ist-btn-open-settings");
+    if (btnSettings) {
+      btnSettings.addEventListener("click", (e) => {
+        e.stopPropagation();
+        chrome.runtime.openOptionsPage();
+      });
+    }
+
+    const list = menu.querySelector(".ist-dropdown-list");
+    pinned.forEach((album, idx) => {
+      const isInAlbum = currentAlbumIds.has(album.id);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `ist-dropdown-item ${isInAlbum ? "ist-in-album" : ""}`;
+      item.title = isInAlbum
+        ? `In '${album.name}' (Click to remove)`
+        : `Add to '${album.name}' (Hotkey: ${idx + 1})`;
+
+      item.innerHTML = `
+        <span class="ist-dropdown-num">${idx + 1}</span>
+        <span class="ist-dropdown-name">${ToastManager.escapeHtml(album.name)}</span>
+        <span class="ist-dropdown-badge">${isInAlbum ? "✓" : "+"}</span>
+      `;
+
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (isInAlbum) {
+          this.removeAssetFromAlbum(album.id, album.name);
+        } else {
+          this.addCurrentAssetToAlbum(album.id, album.name);
+        }
+      });
+
+      list.appendChild(item);
+    });
+  }
+
+  // ─────────────────────────────────────────────
+  // 4. ALBUM OPERATIONS (ADD / REMOVE / UNDO)
   // ─────────────────────────────────────────────
 
   async addCurrentAssetToAlbum(albumId, albumName) {
@@ -356,6 +680,13 @@ class ImmichCompanionApp {
 
     try {
       await this.immichApi.addAssetsToAlbum(albumId, [assetId]);
+
+      if (!this.assetAlbumCache) this.assetAlbumCache = new Map();
+      if (!this.assetAlbumCache.has(assetId)) {
+        this.assetAlbumCache.set(assetId, new Set());
+      }
+      this.assetAlbumCache.get(assetId).add(albumId);
+
       const safeAlbumName = ToastManager.escapeHtml(albumName);
       window.toast.show({
         message: `Added to <strong>${safeAlbumName}</strong>`,
@@ -364,8 +695,14 @@ class ImmichCompanionApp {
         duration: 4500,
         onUndo: async () => {
           await this.immichApi.removeAssetsFromAlbum(albumId, [assetId]);
+          if (this.assetAlbumCache && this.assetAlbumCache.has(assetId)) {
+            this.assetAlbumCache.get(assetId).delete(albumId);
+          }
+          this._injectAlbumDropdown();
         },
       });
+
+      this._injectAlbumDropdown();
     } catch (err) {
       window.toast.show({
         message: `Failed to add to '${albumName}': ${err.message}`,
@@ -374,11 +711,10 @@ class ImmichCompanionApp {
     }
   }
 
-  async removeAssetFromAlbum(albumId, albumName, chipElement) {
+  async removeAssetFromAlbum(albumId, albumName, chipElement = null) {
     const assetId = this.getCurrentAssetId();
     if (!assetId) return;
 
-    // Visual optimistic hide
     if (chipElement) {
       chipElement.style.opacity = "0.3";
       chipElement.style.pointerEvents = "none";
@@ -386,11 +722,15 @@ class ImmichCompanionApp {
 
     try {
       await this.immichApi.removeAssetsFromAlbum(albumId, [assetId]);
+
+      if (this.assetAlbumCache && this.assetAlbumCache.has(assetId)) {
+        this.assetAlbumCache.get(assetId).delete(albumId);
+      }
+
       if (chipElement) {
         chipElement.style.transition = "all 0.2s ease";
         chipElement.style.transform = "scale(0.8)";
         chipElement.style.opacity = "0";
-        // Hide with display: none instead of removeChild to prevent Svelte Virtual DOM crashes
         setTimeout(() => {
           if (chipElement) chipElement.style.display = "none";
         }, 200);
@@ -404,6 +744,12 @@ class ImmichCompanionApp {
         duration: 5000,
         onUndo: async () => {
           await this.immichApi.addAssetsToAlbum(albumId, [assetId]);
+          if (!this.assetAlbumCache) this.assetAlbumCache = new Map();
+          if (!this.assetAlbumCache.has(assetId)) {
+            this.assetAlbumCache.set(assetId, new Set());
+          }
+          this.assetAlbumCache.get(assetId).add(albumId);
+
           if (chipElement) {
             chipElement.style.display = "";
             chipElement.style.pointerEvents = "auto";
@@ -412,9 +758,11 @@ class ImmichCompanionApp {
               chipElement.style.opacity = "1";
             });
           }
-          this.renderAll();
+          this._injectAlbumDropdown();
         },
       });
+
+      this._injectAlbumDropdown();
     } catch (err) {
       if (chipElement) {
         chipElement.style.opacity = "1";
@@ -428,21 +776,24 @@ class ImmichCompanionApp {
   }
 
   // ─────────────────────────────────────────────
-  // 4. SIDEBAR "×" ALBUM REMOVE INJECTION
+  // 5. SIDEBAR "×" ALBUM REMOVE INJECTION
   // ─────────────────────────────────────────────
 
   _checkSidebarAlbumChips() {
     if (!this.config?.enableSidebarRemove) return;
 
-    // Look for album links in sidebar: e.g. <a href="/albums/<uuid>"> or cards
-    const albumLinks = document.querySelectorAll('a[href*="/albums/"]');
-    albumLinks.forEach((link) => {
-      // Avoid injecting into navigation links (like main left-nav sidebar or footer)
-      if (link.closest("nav") || link.closest("header") || link.closest(".sidebar-nav") || link.closest("footer")) {
-        return;
-      }
+    const sidebar = this._findInfoSidebar();
+    if (!sidebar) {
+      document.querySelectorAll(".ist-album-remove-btn").forEach((b) => b.remove());
+      return;
+    }
 
-      // Check if button already injected
+    // Strictly search only within the info sidebar drawer
+    const albumLinks = sidebar.querySelectorAll('a[href*="/albums/"]');
+    albumLinks.forEach((link) => {
+      // Do not attach remove button to our own pinned album widget buttons
+      if (link.closest("#ist-sidebar-pinned-albums") || link.closest("#ist-album-dropdown-container")) return;
+
       if (link.querySelector(".ist-album-remove-btn")) return;
 
       const href = link.getAttribute("href") || "";
@@ -452,7 +803,6 @@ class ImmichCompanionApp {
       const albumId = match[1];
       const albumName = link.innerText.trim() || "Album";
 
-      // Style link as relative container
       link.classList.add("ist-album-chip");
 
       const removeBtn = document.createElement("button");

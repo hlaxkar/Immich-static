@@ -62,6 +62,7 @@ class ShortcutsManager {
 
   _handleKeyDown(e) {
     if (!this.enabled || !this.app.config?.enableHotkeys) return;
+    if (!this.app.isAssetViewerOpen()) return;
     if (this._isInputActive(e.target)) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
 
@@ -104,7 +105,12 @@ class ShortcutsManager {
         if (currentAssetId && targetAlbum) {
           e.preventDefault();
           e.stopPropagation();
-          this.app.addCurrentAssetToAlbum(targetAlbum.id, targetAlbum.name);
+          const currentAlbumIds = this.app._getAssetAlbumIds(currentAssetId);
+          if (currentAlbumIds.has(targetAlbum.id)) {
+            this.app.removeAssetFromAlbum(targetAlbum.id, targetAlbum.name);
+          } else {
+            this.app.addCurrentAssetToAlbum(targetAlbum.id, targetAlbum.name);
+          }
         }
       }
     }

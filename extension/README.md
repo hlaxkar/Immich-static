@@ -31,7 +31,7 @@ Run the `immich-static` backend server (or run it via systemd background service
 ```bash
 immich-static serve
 ```
-By default, the server listens on `http://0.0.0.0:8080`.
+By default, the server listens on `http://0.0.0.0:9001`.
 
 ### Step 2: Load Extension in Google Chrome / Chromium / Brave
 1. Open your browser and navigate to `chrome://extensions/`.
@@ -48,8 +48,8 @@ By default, the server listens on `http://0.0.0.0:8080`.
 2. Configure your connections:
    - **Immich Web URL**: e.g., `http://localhost:2283` or `https://photos.yourdomain.com`
    - **Immich API Key**: generated in Immich Web UI &rarr; *Account Settings* &rarr; *API Keys*
-   - **Backend Server URL**: `http://localhost:8080` (or your LAN/reverse-proxy URL)
-   - **Backend Secret**: (Optional, matches `WEBHOOK_SECRET` in your `.env`)
+   - **Backend Server URL**: `http://localhost:9001` (or your LAN/reverse-proxy URL)
+   - **Backend Secret**: `my_secret` (matches `WEBHOOK_SECRET` in your `.env` or `--secret` flag)
 3. Click **Test Immich Connection** to load your existing albums.
 4. Select your favorite albums from the dropdown and click **+ Pin Album** (up to 9 albums, mapped to keys `1`–`9`).
 5. Click **Save Settings**.
