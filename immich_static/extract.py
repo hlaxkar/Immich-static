@@ -94,7 +94,7 @@ def run_extract(args: Any):
         to_process = targets
         skipped_count = 0
 
-    upload = getattr(args, "upload", False)
+    upload = getattr(args, "upload", False) or getattr(args, "upload_extracted", False)
     tag_name = os.environ.get("TAG_EXTRACTED", "video:extracted")
 
     print(f"🎬 Target Group      : {target_decision.upper()} ({len(targets)} candidates)")

@@ -138,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also create album for dynamic videos (default: True)",
     )
     p_sync.add_argument(
-        "--upload-extracted", action="store_true",
+        "-u", "--upload", "--upload-extracted", dest="upload_extracted", action="store_true",
         help="Also upload local extracted frames in EXTRACT_OUTPUT_DIR to Immich",
     )
     p_sync.add_argument(
@@ -241,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Parallel workers (default: {ENV['max_workers']})",
     )
     p_extract.add_argument(
-        "--upload", action="store_true",
+        "-u", "--upload", "--upload-extracted", dest="upload", action="store_true",
         help="Upload newly extracted frames to Immich and apply '[Extracted] Photos' album & tag",
     )
     p_extract.add_argument(

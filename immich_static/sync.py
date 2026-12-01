@@ -928,7 +928,7 @@ def run_sync(args: Any):
     )
     display_storage_stats(client=client, ckpt=ckpt)
 
-    if getattr(args, "upload_extracted", False) and client:
+    if (getattr(args, "upload_extracted", False) or getattr(args, "upload", False)) and client:
         ext_dir = Path(os.environ.get("EXTRACT_OUTPUT_DIR", "./extracted_frames")).resolve()
         upload_extracted_frames(client, ext_dir, dry_run=dry_run)
 

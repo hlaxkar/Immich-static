@@ -140,8 +140,8 @@ immich-static sync --dry-run
 # Live sync (creates tags and populates [Static], [Review], [Dynamic] albums):
 immich-static sync
 
-# Sync and upload local extracted frames:
-immich-static sync --upload-extracted
+# Sync and upload local extracted frames (--upload or -u):
+immich-static sync --upload
 ```
 
 ---
