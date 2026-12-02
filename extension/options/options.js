@@ -45,6 +45,10 @@ async function loadSettings() {
     immichApiKey: "",
     backendUrl: "http://localhost:9001",
     backendSecret: "",
+    editorBackendUrl: "http://localhost:9002",
+    editorBackendSecret: "",
+    editorQuality: "balanced",
+    editorTrashOriginal: true,
     pinnedAlbums: [],
     extractMode: "exact",
     extractFormat: "jpg",
@@ -62,6 +66,10 @@ async function loadSettings() {
   document.getElementById("immichApiKey").value = currentConfig.immichApiKey || "";
   document.getElementById("backendUrl").value = currentConfig.backendUrl || "";
   document.getElementById("backendSecret").value = currentConfig.backendSecret || "";
+  document.getElementById("editorBackendUrl").value = currentConfig.editorBackendUrl || "http://localhost:9002";
+  document.getElementById("editorBackendSecret").value = currentConfig.editorBackendSecret || "";
+  document.getElementById("editorQuality").value = currentConfig.editorQuality || "balanced";
+  document.getElementById("editorTrashOriginal").checked = currentConfig.editorTrashOriginal !== false;
 
   document.getElementById("extractMode").value = currentConfig.extractMode || "exact";
   document.getElementById("extractFormat").value = currentConfig.extractFormat || "jpg";
@@ -93,6 +101,9 @@ function setupEventListeners() {
 
   // Test Backend
   document.getElementById("testBackendBtn").addEventListener("click", () => testBackendConnection());
+
+  // Test Editor Server
+  document.getElementById("testEditorBtn").addEventListener("click", () => testEditorConnection());
 
   // Add Pinned Album
   document.getElementById("addPinnedAlbumBtn").addEventListener("click", () => {
@@ -171,6 +182,28 @@ async function testBackendConnection() {
     const api = new BackendApi({ backendUrl: url, backendSecret: secret });
     const res = await api.getStatus();
     const mountStr = res.library_mount ? `Mount: ${res.library_mount}` : "Standalone";
+    setStatus(statusEl, `✅ Online (Uptime: ${res.uptime_seconds}s | ${mountStr})`, "ok");
+  } catch (err) {
+    setStatus(statusEl, `❌ ${err.message}`, "err");
+  }
+}
+
+async function testEditorConnection() {
+  const statusEl = document.getElementById("editorTestStatus");
+  const url = document.getElementById("editorBackendUrl").value.trim().replace(/\/+$/, "");
+  const secret = (document.getElementById("editorBackendSecret").value || document.getElementById("backendSecret").value || "").trim();
+
+  if (!url) {
+    setStatus(statusEl, "Please enter Editor Server URL", "err");
+    return;
+  }
+
+  setStatus(statusEl, "Connecting to video editor server...", "loading");
+
+  try {
+    const api = new EditorApi({ editorBackendUrl: url, editorBackendSecret: secret });
+    const res = await api.getStatus();
+    const mountStr = res.library_mount ? `Mount: ${res.library_mount}` : "API Download";
     setStatus(statusEl, `✅ Online (Uptime: ${res.uptime_seconds}s | ${mountStr})`, "ok");
   } catch (err) {
     setStatus(statusEl, `❌ ${err.message}`, "err");
@@ -281,6 +314,10 @@ async function saveSettings() {
   currentConfig.immichApiKey = document.getElementById("immichApiKey").value.trim();
   currentConfig.backendUrl = document.getElementById("backendUrl").value.trim().replace(/\/+$/, "");
   currentConfig.backendSecret = document.getElementById("backendSecret").value.trim();
+  currentConfig.editorBackendUrl = document.getElementById("editorBackendUrl").value.trim().replace(/\/+$/, "");
+  currentConfig.editorBackendSecret = document.getElementById("editorBackendSecret").value.trim();
+  currentConfig.editorQuality = document.getElementById("editorQuality").value || "balanced";
+  currentConfig.editorTrashOriginal = document.getElementById("editorTrashOriginal").checked;
 
   currentConfig.extractMode = document.getElementById("extractMode").value;
   currentConfig.extractFormat = document.getElementById("extractFormat").value;

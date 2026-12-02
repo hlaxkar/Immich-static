@@ -58,6 +58,41 @@
         </div>
       </section>
 
+      <!-- 2B. VIDEO EDITOR SERVER -->
+      <section class="opt-card">
+        <h2>✂️ Video Editor Server (Separate Daemon)</h2>
+        <div class="opt-field">
+          <label for="editorBackendUrl">Editor Server URL</label>
+          <input type="url" id="editorBackendUrl" placeholder="http://localhost:9002">
+          <span class="opt-hint">The address of <code>immich-static editor-serve</code> (isolated from static webhook server).</span>
+        </div>
+        <div class="opt-field">
+          <label for="editorBackendSecret">Editor Secret Token (Optional)</label>
+          <input type="password" id="editorBackendSecret" placeholder="EDITOR_SECRET (falls back to Backend Secret if empty)">
+        </div>
+        <div class="opt-grid-2">
+          <div class="opt-field">
+            <label for="editorQuality">Default Encoding Quality</label>
+            <select id="editorQuality">
+              <option value="high">High (CRF 18 — Best detail)</option>
+              <option value="balanced">Balanced (CRF 20 — Recommended)</option>
+              <option value="compact">Compact (CRF 24 — Smaller file)</option>
+            </select>
+          </div>
+          <div class="opt-field">
+            <label>Original Video Handling</label>
+            <label class="opt-checkbox-label" style="margin-top: 8px;">
+              <input type="checkbox" id="editorTrashOriginal" checked>
+              <span>Move original video to Immich Trash after replacement</span>
+            </label>
+          </div>
+        </div>
+        <div class="opt-actions-row">
+          <button type="button" id="testEditorBtn" class="opt-btn-action">Test Editor Connection</button>
+          <span id="editorTestStatus" class="opt-status-text"></span>
+        </div>
+      </section>
+
       <!-- 3. PINNED ALBUMS MANAGER -->
       <section class="opt-card">
         <h2>📁 Pinned Albums (Quick-Add Toolbar & Hotkeys 1–9)</h2>
@@ -142,6 +177,7 @@
 
   <script src="../shared/immich-api.js"></script>
   <script src="../shared/backend-api.js"></script>
+  <script src="../shared/editor-api.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

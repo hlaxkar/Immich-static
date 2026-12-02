@@ -11,6 +11,8 @@ class ImmichCompanionApp {
     this.config = null;
     this.immichApi = null;
     this.backendApi = null;
+    this.editorApi = null;
+    this.videoEditor = null;
     this.shortcuts = null;
     this.currentAssetId = null;
     this.observer = null;
@@ -38,6 +40,8 @@ class ImmichCompanionApp {
 
     this.immichApi = new ImmichApi(this.config);
     this.backendApi = new BackendApi(this.config);
+    this.editorApi = window.EditorApi ? new EditorApi(this.config) : null;
+    this.videoEditor = window.VideoEditorModal ? new VideoEditorModal(this) : null;
 
     if (window.ShortcutsManager) {
       this.shortcuts = new ShortcutsManager(this);
@@ -61,6 +65,7 @@ class ImmichCompanionApp {
         this.config = changes.config.newValue;
         if (this.immichApi) this.immichApi.config = this.config;
         if (this.backendApi) this.backendApi.config = this.config;
+        if (this.editorApi) this.editorApi.config = this.config;
         this.renderAll();
       }
     });
@@ -249,8 +254,31 @@ class ImmichCompanionApp {
         this.extractCurrentFrame("smart_sharp", sharpBtn);
       });
 
+      // 3. Scissors button: Open Video Editor
+      const editBtn = document.createElement("button");
+      editBtn.id = "ist-btn-edit-video";
+      editBtn.className = "ist-top-btn";
+      editBtn.type = "button";
+      editBtn.title = "Edit Video (Rotate, Crop, Trim)";
+      editBtn.setAttribute("aria-label", "Edit Video");
+      editBtn.innerHTML = `
+        <svg class="ist-top-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="6" cy="6" r="3"/>
+          <circle cx="6" cy="18" r="3"/>
+          <line x1="20" y1="4" x2="8.12" y2="15.88"/>
+          <line x1="14.47" y1="14.48" x2="20" y2="20"/>
+          <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+        </svg>
+      `;
+      editBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.openVideoEditor();
+      });
+
       group.appendChild(extractBtn);
       group.appendChild(sharpBtn);
+      group.appendChild(editBtn);
       console.log("✨ [Immich Static Companion] Created action buttons for [data-testid='asset-viewer-navbar-actions']");
     }
 
@@ -284,6 +312,26 @@ class ImmichCompanionApp {
     }
 
     group.style.display = "inline-flex";
+  }
+
+  openVideoEditor() {
+    if (!this.videoEditor || !this.editorApi) {
+      window.toast.show({
+        message: "Video Editor module is not loaded. Reload the extension.",
+        type: "error",
+      });
+      return;
+    }
+    const video = this._findActiveVideo();
+    const assetId = this.getCurrentAssetId();
+    if (!assetId) {
+      window.toast.show({
+        message: "Could not identify current asset ID.",
+        type: "error",
+      });
+      return;
+    }
+    this.videoEditor.open(assetId, video);
   }
 
   // ─────────────────────────────────────────────

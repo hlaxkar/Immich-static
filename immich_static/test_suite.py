@@ -487,6 +487,484 @@ def run_tests():
         api_server.server_close()
         print("✅ Precision frame extraction endpoint and status API verified end-to-end!")
 
+        # Test 13: Separate Video Editor Server, FFmpeg Transform, Metadata & Replacement
+        print("\n--- Test 13: Video Editor Server, Metadata Preservation & Replacement ---")
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from immich_static.client import ImmichClient
+        from immich_static.editor import EditorService, EditorStore
+        from immich_static.editor_server import EditorHTTPServer, EditorRequestHandler
+        from immich_static.exif import probe_video
+
+        # Create a synthetic source video with creation_time, GPS location, and audio
+        editor_src = TEST_DIR / "editor_source_vid.mp4"
+        subprocess.run([
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=4",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+            "-metadata", "creation_time=2024-06-15T10:20:30Z",
+            "-metadata", "location=+37.7749-122.4194/",
+            "-c:v", "libx264", "-c:a", "aac", "-shortest", "-pix_fmt", "yuv420p",
+            str(editor_src),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        old_id = "orig-video-uuid-111"
+        new_id = "edited-video-uuid-222"
+        mock_state = {
+            "assets": {
+                old_id: {
+                    "id": old_id,
+                    "type": "VIDEO",
+                    "originalPath": str(editor_src),
+                    "originalFileName": "editor_source_vid.mp4",
+                    "originalMimeType": "video/mp4",
+                    "checksum": "abc-123",
+                    "fileCreatedAt": "2024-06-15T10:20:30.000Z",
+                    "fileModifiedAt": "2024-06-15T10:20:30.000Z",
+                    "localDateTime": "2024-06-15T10:20:30.000Z",
+                    "isFavorite": True,
+                    "isArchived": False,
+                    "visibility": "timeline",
+                    "tags": [{"id": "tag-1", "name": "travel"}, {"id": "tag-2", "name": "family"}],
+                    "exifInfo": {
+                        "dateTimeOriginal": "2024-06-15T10:20:30.000Z",
+                        "latitude": 37.7749,
+                        "longitude": -122.4194,
+                        "description": "Golden Gate test clip",
+                        "make": "Google",
+                        "model": "Pixel 8",
+                    },
+                }
+            },
+            "albums": {
+                "alb-1": {"id": "alb-1", "albumName": "Vacation", "assets": {old_id}},
+                "alb-2": {"id": "alb-2", "albumName": "Favorites Archive", "assets": {old_id}},
+            },
+            "uploads": 0,
+            "trashed": [],
+            "copied": [],
+        }
+
+        class MockImmichHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *a): pass
+            def _send(self, code, obj):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/server/version":
+                    return self._send(200, {"major": 3, "minor": 0, "patch": 0})
+                if self.path.startswith("/api/albums?assetId="):
+                    aid = self.path.split("assetId=", 1)[1]
+                    albs = [{"id": k, "albumName": v["albumName"]} for k, v in mock_state["albums"].items() if aid in v["assets"]]
+                    return self._send(200, albs)
+                if self.path.startswith("/api/assets/"):
+                    aid = self.path.split("/api/assets/", 1)[1].split("?")[0]
+                    asset = mock_state["assets"].get(aid)
+                    return self._send(200, asset) if asset else self._send(404, {"error": "not found"})
+                return self._send(404, {"error": "unknown"})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw_body = self.rfile.read(length)
+                if self.path == "/api/assets":
+                    body_text = raw_body.decode("latin1")
+                    import re as _re
+                    m_dur = _re.search(r'name="duration"\r\n\r\n([^\r\n]+)', body_text)
+                    if m_dur:
+                        assert m_dur.group(1).isdigit(), f"Expected numeric ms duration, got {m_dur.group(1)!r}"
+                    mock_state["uploads"] += 1
+                    mock_state["assets"][new_id] = {
+                        "id": new_id,
+                        "type": "VIDEO",
+                        "originalFileName": "editor_source_vid_edited.mp4",
+                        "fileCreatedAt": "2024-06-15T10:20:30.000Z",
+                        "isFavorite": False,
+                        "tags": [],
+                        "exifInfo": {},
+                    }
+                    return self._send(201, {"id": new_id, "status": "created"})
+                return self._send(404, {"error": "unknown"})
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if self.path == "/api/assets/copy":
+                    mock_state["copied"].append(body)
+                    return self._send(200, {"ok": True})
+                if self.path.startswith("/api/albums/") and self.path.endswith("/assets"):
+                    alb_id = self.path.split("/api/albums/", 1)[1].split("/assets")[0]
+                    for aid in body.get("ids", []):
+                        mock_state["albums"][alb_id]["assets"].add(aid)
+                    return self._send(200, [{"id": aid, "success": True} for aid in body.get("ids", [])])
+                if self.path.startswith("/api/tags/") and self.path.endswith("/assets"):
+                    tid = self.path.split("/api/tags/", 1)[1].split("/assets")[0]
+                    for aid in body.get("ids", []):
+                        a = mock_state["assets"][aid]
+                        if not any(t["id"] == tid for t in a["tags"]):
+                            a["tags"].append({"id": tid, "name": tid})
+                    return self._send(200, [{"id": aid, "success": True} for aid in body.get("ids", [])])
+                if self.path.startswith("/api/assets/"):
+                    aid = self.path.split("/api/assets/", 1)[1]
+                    a = mock_state["assets"][aid]
+                    for k in ("isFavorite", "visibility", "isArchived"):
+                        if k in body:
+                            a[k] = body[k]
+                    for k in ("dateTimeOriginal", "description", "latitude", "longitude", "rating"):
+                        if k in body:
+                            a.setdefault("exifInfo", {})[k] = body[k]
+                    return self._send(200, a)
+                return self._send(404, {"error": "unknown"})
+
+            def do_DELETE(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if self.path == "/api/assets":
+                    assert body.get("force") is False, "Expected soft-delete (Trash), got force=True!"
+                    mock_state["trashed"].extend(body.get("ids", []))
+                    return self._send(200, {"ok": True})
+                return self._send(404, {"error": "unknown"})
+
+        mock_immich = ThreadingHTTPServer(("127.0.0.1", 0), MockImmichHandler)
+        mock_port = mock_immich.server_address[1]
+        threading.Thread(target=mock_immich.serve_forever, daemon=True).start()
+
+        editor_client = ImmichClient(f"http://127.0.0.1:{mock_port}", "mock-key")
+        editor_store = EditorStore(TEST_DIR / "editor_jobs.sqlite")
+        editor_svc = EditorService(
+            client=editor_client,
+            store=editor_store,
+            work_dir=TEST_DIR / "editor_work",
+            folder=TEST_DIR,
+            ffmpeg_threads=2,
+            trash_original=True,
+        )
+        editor_svc.start_worker()
+        editor_http = EditorHTTPServer(("127.0.0.1", 0), EditorRequestHandler, editor_service=editor_svc, secret="ed-secret")
+        ed_port = editor_http.server_address[1]
+        threading.Thread(target=editor_http.serve_forever, daemon=True).start()
+
+        try:
+            # 1. Probe asset
+            req_probe = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/assets/{old_id}",
+                headers={"X-Webhook-Secret": "ed-secret"},
+            )
+            with urllib.request.urlopen(req_probe, timeout=10) as resp:
+                probe_data = json.loads(resp.read().decode())
+                assert probe_data["width"] == 640 and probe_data["height"] == 360
+                assert probe_data["sourceMode"] == "local_mount"
+                assert len(probe_data["albums"]) == 2
+                assert len(probe_data["tags"]) == 2
+                print("   • GET /api/editor/assets/{id} (local mount + albums/tags): OK")
+
+            # 2. Submit rotate 90° + trim (0.5s -> 2.5s) + crop (on post-rotation 360x640 frame -> 300x500)
+            job_payload = json.dumps({
+                "assetId": old_id,
+                "operations": {
+                    "rotation": 90,
+                    "trim": {"start": 0.5, "end": 2.5},
+                    "crop": {"x": 20, "y": 40, "width": 300, "height": 500},
+                },
+                "output": {"format": "mp4", "quality": "balanced"},
+            }).encode("utf-8")
+            req_job = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs",
+                data=job_payload,
+                headers={"Content-Type": "application/json", "X-Webhook-Secret": "ed-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_job, timeout=10) as resp:
+                assert resp.status == 202
+                job_id = json.loads(resp.read().decode())["jobId"]
+
+            # Poll until ready_to_commit
+            job_state = None
+            for _ in range(60):
+                req_get = urllib.request.Request(
+                    f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}",
+                    headers={"X-Webhook-Secret": "ed-secret"},
+                )
+                with urllib.request.urlopen(req_get, timeout=5) as resp:
+                    job_state = json.loads(resp.read().decode())
+                if job_state["status"] in ("ready_to_commit", "failed"):
+                    break
+                time.sleep(0.25)
+
+            assert job_state and job_state["status"] == "ready_to_commit", f"Unexpected job state: {job_state}"
+            assert job_state["result"]["width"] == 300
+            assert job_state["result"]["height"] == 500
+            assert abs(job_state["result"]["duration"] - 2.0) < 0.35
+
+            # Check container metadata on processed MP4
+            out_meta = probe_video(Path(job_state["output_path"]))
+            assert out_meta.creation_time and "2024-06-15" in out_meta.creation_time, f"Lost creation_time: {out_meta.creation_time}"
+            assert out_meta.latitude is not None and abs(out_meta.latitude - 37.7749) < 0.01
+            print("   • FFmpeg rotate+crop+trim + container timestamps/GPS preserved: OK")
+
+            # 3. Preview streaming with Range header (206 Partial Content), previewToken, suffix Range & HEAD
+            preview_tok = job_state.get("previewToken")
+            assert preview_tok, "Expected job-scoped previewToken when secret is configured"
+            req_prev = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}/preview?token={preview_tok}",
+                headers={"Range": "bytes=0-511"},
+            )
+            with urllib.request.urlopen(req_prev, timeout=5) as resp:
+                assert resp.status == 206
+                assert len(resp.read()) == 512
+
+            req_suffix = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}/preview?token={preview_tok}",
+                headers={"Range": "bytes=-100"},
+            )
+            with urllib.request.urlopen(req_suffix, timeout=5) as resp:
+                assert resp.status == 206
+                assert len(resp.read()) == 100
+
+            req_head = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}/preview?token={preview_tok}",
+                method="HEAD",
+            )
+            with urllib.request.urlopen(req_head, timeout=5) as resp:
+                assert resp.status == 200
+                assert int(resp.headers.get("Content-Length", "0")) > 512
+            print("   • GET/HEAD /api/editor/jobs/{id}/preview (previewToken, Range & suffix Range 206): OK")
+
+            # Verify invalid JSON on /commit returns 400 (not 409)
+            req_bad_commit = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}/commit",
+                data=b"{bad-json",
+                headers={"Content-Type": "application/json", "X-Webhook-Secret": "ed-secret"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(req_bad_commit, timeout=5)
+                assert False, "Expected HTTP 400 on invalid JSON body"
+            except urllib.error.HTTPError as e:
+                assert e.code == 400, f"Expected 400 Bad Request, got {e.code}"
+                print("   • POST /api/editor/jobs/{id}/commit malformed JSON -> 400: OK")
+
+            # 4. Commit replacement & verify idempotency
+            req_commit = urllib.request.Request(
+                f"http://127.0.0.1:{ed_port}/api/editor/jobs/{job_id}/commit",
+                data=json.dumps({"trashOriginal": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Webhook-Secret": "ed-secret"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_commit, timeout=15) as resp:
+                commit_res = json.loads(resp.read().decode())
+                assert commit_res["status"] == "completed"
+                assert commit_res["newAssetId"] == new_id
+                assert commit_res["reconcile"]["albumsRestored"] == 2
+                assert commit_res["reconcile"]["tagsRestored"] == 2
+                assert commit_res["reconcile"]["verified"] is True
+
+            # Verify mock Immich state
+            assert old_id in mock_state["trashed"]
+            assert new_id in mock_state["albums"]["alb-1"]["assets"]
+            assert new_id in mock_state["albums"]["alb-2"]["assets"]
+            assert len(mock_state["assets"][new_id]["tags"]) == 2
+            assert mock_state["assets"][new_id]["isFavorite"] is True
+            assert mock_state["assets"][new_id]["exifInfo"]["description"] == "Golden Gate test clip"
+            assert mock_state["assets"][new_id]["exifInfo"]["dateTimeOriginal"] == "2024-06-15T10:20:30.000Z"
+
+            # Re-running commit must be idempotent (uploads still == 1)
+            with urllib.request.urlopen(req_commit, timeout=10) as resp:
+                idem_res = json.loads(resp.read().decode())
+                assert idem_res["newAssetId"] == new_id
+            assert mock_state["uploads"] == 1
+            print("   • POST /api/editor/jobs/{id}/commit (metadata, albums, tags, trash, idempotency): OK")
+
+            # 5. Test lossless orientation + trim + removeAudio (no crop -> stream copy!)
+            lossless_job = editor_svc.submit_job(
+                asset_id=old_id,
+                operations={
+                    "rotation": 90,
+                    "trim": {"start": 0.5, "end": 3.0},
+                    "removeAudio": True,
+                },
+                output={"format": "mp4", "quality": "balanced", "lossless": True},
+                enqueue=False,
+            )
+            done_lossless = editor_svc.process_job(lossless_job["job_id"])
+            res_ll = done_lossless["result"]
+            assert res_ll["lossless"] is True, f"Expected lossless=True, got {res_ll}"
+            assert res_ll["audioRemoved"] is True
+            assert res_ll["hasAudio"] is False, "Expected audio track to be removed"
+            assert res_ll["rotation"] == 90, f"Expected 90° CW rotation metadata, got {res_ll['rotation']}"
+            assert res_ll["width"] == 360 and res_ll["height"] == 640
+            print("   • Lossless orientation + trim + removeAudio (-c:v copy -an): OK")
+        finally:
+            editor_svc.stop_worker()
+            editor_http.shutdown()
+            editor_http.server_close()
+            mock_immich.shutdown()
+            mock_immich.server_close()
+
+        # Test 14: Video Editor Safety Guards, Rotated Source & Cached API Download
+        print("\n--- Test 14: Video Editor Safety Guards, Rotated Source & API Cache ---")
+        from immich_static.editor import resolve_editor_asset_path
+
+        # Path prefix boundary check (/mnt/media must not match /mnt/media2)
+        assert resolve_editor_asset_path(
+            {"originalPath": "/mnt/media2/clip.mp4"},
+            remote_prefix="/mnt/media",
+            local_prefix=str(TEST_DIR),
+        ) is None
+
+        # Create a portrait video with Display Matrix rotation=90 and NO audio track
+        rot_raw = TEST_DIR / "rotated_raw_tmp.mp4"
+        rot_src = TEST_DIR / "rotated_no_audio.mp4"
+        subprocess.run([
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=480x320:rate=25:duration=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(rot_raw),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([
+            "ffmpeg", "-y",
+            "-display_rotation", "90",
+            "-i", str(rot_raw),
+            "-c", "copy",
+            str(rot_src),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        dl_state = {"downloads": 0, "upload_mode": "duplicate", "trashed": [], "fail_fav": False}
+        rot_id = "rot-vid-111"
+        dup_id = "other-existing-999"
+
+        class SafetyMockHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *a): pass
+            def _send(self, code, obj):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/server/version":
+                    return self._send(200, {"major": 3, "minor": 0, "patch": 0})
+                if self.path == f"/api/assets/{rot_id}":
+                    return self._send(200, {
+                        "id": rot_id,
+                        "type": "VIDEO",
+                        "originalPath": "/nonexistent/path/rotated_no_audio.mp4",
+                        "originalFileName": "rotated_no_audio.mp4",
+                        "fileCreatedAt": "2024-07-01T12:00:00.000Z",
+                        "isFavorite": True,
+                        "tags": [],
+                        "exifInfo": {"dateTimeOriginal": "2024-07-01T12:00:00.000Z"},
+                    })
+                if self.path == f"/api/assets/{rot_id}/original":
+                    dl_state["downloads"] += 1
+                    data = rot_src.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if self.path.startswith("/api/albums?assetId="):
+                    return self._send(200, [])
+                if self.path == f"/api/assets/{dup_id}":
+                    return self._send(200, {
+                        "id": dup_id,
+                        "type": "VIDEO",
+                        "isFavorite": False,
+                        "tags": [],
+                        "exifInfo": {},
+                    })
+                return self._send(404, {"error": "not found"})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                _ = self.rfile.read(length)
+                if self.path == "/api/assets":
+                    if dl_state["upload_mode"] == "duplicate":
+                        return self._send(200, {"id": dup_id, "status": "duplicate"})
+                    return self._send(201, {"id": dup_id, "status": "created"})
+                return self._send(404, {"error": "unknown"})
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length", 0))
+                _ = self.rfile.read(length)
+                return self._send(200, {"ok": True})
+
+            def do_DELETE(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                dl_state["trashed"].extend(body.get("ids", []))
+                return self._send(200, {"ok": True})
+
+        safety_immich = ThreadingHTTPServer(("127.0.0.1", 0), SafetyMockHandler)
+        s_port = safety_immich.server_address[1]
+        threading.Thread(target=safety_immich.serve_forever, daemon=True).start()
+
+        s_client = ImmichClient(f"http://127.0.0.1:{s_port}", "k")
+        s_store = EditorStore(TEST_DIR / "editor_safety.sqlite")
+        s_svc = EditorService(
+            client=s_client,
+            store=s_store,
+            work_dir=TEST_DIR / "editor_safety_work",
+            folder=None,  # Force API download path
+            ffmpeg_threads=2,
+            trash_original=True,
+        )
+        # Also verify unauthenticated server does NOT send wildcard CORS to arbitrary web origin
+        pub_http = EditorHTTPServer(("127.0.0.1", 0), EditorRequestHandler, editor_service=s_svc, secret=None)
+        pub_port = pub_http.server_address[1]
+        threading.Thread(target=pub_http.serve_forever, daemon=True).start()
+
+        try:
+            req_cors = urllib.request.Request(
+                f"http://127.0.0.1:{pub_port}/health",
+                headers={"Origin": "https://evil.example"},
+            )
+            with urllib.request.urlopen(req_cors, timeout=5) as resp:
+                assert resp.headers.get("Access-Control-Allow-Origin") != "*", "Unauthenticated server must not expose * CORS"
+            print("   • Unauthenticated CORS wildcard blocked for arbitrary origins: OK")
+
+            # Probe + submit + process should download via API only ONCE (cached)
+            probe = s_svc.probe_asset(rot_id)
+            assert probe["sourceMode"] == "api_download"
+            assert probe["hasAudio"] is False
+            assert probe["width"] == 320 and probe["height"] == 480, f"Expected display 320x480, got {probe}"
+
+            job2 = s_svc.submit_job(rot_id, operations={"rotation": 90}, enqueue=False)
+            done2 = s_svc.process_job(job2["job_id"])
+            assert done2["status"] == "ready_to_commit"
+            assert done2["result"]["width"] == 480 and done2["result"]["height"] == 320, f"Expected 480x320 after rotating 320x480 by 90°, got {done2['result']}"
+            assert dl_state["downloads"] == 1, f"Expected 1 cached API download, got {dl_state['downloads']}"
+            print("   • Rotated no-audio video + single cached API download: OK")
+
+            # 1. Duplicate upload response must abort BEFORE trashing
+            try:
+                s_svc.commit_job(job2["job_id"], trash_original=True)
+                assert False, "Expected duplicate upload to abort commit"
+            except RuntimeError as e:
+                assert "duplicate" in str(e).lower()
+            assert not dl_state["trashed"], "Original was trashed despite duplicate abort!"
+
+            # 2. Metadata verification failure (isFavorite mismatch) must abort BEFORE trashing
+            dl_state["upload_mode"] = "created"
+            try:
+                s_svc.commit_job(job2["job_id"], trash_original=True)
+                assert False, "Expected metadata mismatch to abort commit"
+            except RuntimeError as e:
+                assert "mismatchedFields" in str(e) and "isFavorite" in str(e)
+            assert not dl_state["trashed"], "Original was trashed despite verification failure!"
+            print("   • Duplicate upload & metadata verification aborts protect original: OK")
+        finally:
+            pub_http.shutdown()
+            pub_http.server_close()
+            safety_immich.shutdown()
+            safety_immich.server_close()
+
         print("\n========================================")
         print("🎉 ALL TESTS PASSED SUCCESSFULLY!")
         print("========================================")

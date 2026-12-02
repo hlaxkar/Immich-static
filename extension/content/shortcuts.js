@@ -62,6 +62,7 @@ class ShortcutsManager {
 
   _handleKeyDown(e) {
     if (!this.enabled || !this.app.config?.enableHotkeys) return;
+    if (this.app.videoEditor?.isOpen) return;
     if (!this.app.isAssetViewerOpen()) return;
     if (this._isInputActive(e.target)) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;

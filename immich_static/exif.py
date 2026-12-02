@@ -29,6 +29,9 @@ class VideoMetadata:
     duration_s: float = 0.0
     width: int = 0
     height: int = 0
+    display_width: int = 0
+    display_height: int = 0
+    rotation: int = 0
     fps: float = 0.0
     aspect_ratio: str = "unknown"
     has_audio: bool = False
@@ -403,6 +406,31 @@ def probe_video(
                 meta.width = int(s.get("width", 0))
                 meta.height = int(s.get("height", 0))
                 meta.codec = s.get("codec_name", "unknown")
+
+                # Detect clockwise display rotation from Display Matrix side_data (CCW) or stream tags (CW)
+                cw_rot = 0
+                found_matrix = False
+                for sd in s.get("side_data_list") or []:
+                    if isinstance(sd, dict) and "rotation" in sd:
+                        try:
+                            cw_rot = (-int(round(float(sd["rotation"])))) % 360
+                            found_matrix = True
+                            break
+                        except (ValueError, TypeError):
+                            pass
+                if not found_matrix and isinstance(s_tags, dict) and "rotate" in s_tags:
+                    try:
+                        cw_rot = int(round(float(s_tags["rotate"]))) % 360
+                    except (ValueError, TypeError):
+                        pass
+                meta.rotation = cw_rot
+                if meta.rotation in (90, 270):
+                    meta.display_width = meta.height
+                    meta.display_height = meta.width
+                else:
+                    meta.display_width = meta.width
+                    meta.display_height = meta.height
+
                 r_rate = s.get("r_frame_rate", "0/1")
                 if "/" in r_rate:
                     num, den = r_rate.split("/")
@@ -817,6 +845,79 @@ def run_exiftool_copy(source_video: Path, dest_image: Path) -> bool:
         return proc.returncode == 0
     except Exception:
         return False
+
+
+def copy_video_container_metadata(
+    source_video: Optional[Path],
+    dest_video: Path,
+    meta: Optional[VideoMetadata] = None,
+    date_override: Optional[str] = None,
+) -> bool:
+    """
+    Preserves non-geometric QuickTime/MP4 container metadata (creation timestamps,
+    GPS coordinates, Make/Model) on an edited video without copying stale dimensions,
+    duration, or rotation flags. Also syncs filesystem mtime when creation time is known.
+    """
+    dest_video = Path(dest_video)
+    if not dest_video.is_file():
+        return False
+
+    effective_date = date_override or (meta.creation_time if meta else None)
+    exif_dt_str, tz_offset, parsed_dt = parse_iso_datetime(effective_date) if effective_date else (None, None, None)
+
+    exiftool_ok = False
+    if shutil.which("exiftool") is not None:
+        cmd = ["exiftool", "-m", "-q"]
+        if source_video and Path(source_video).is_file():
+            cmd.extend([
+                "-tagsFromFile", str(source_video),
+                "-all:all>all:all",
+                "-ImageWidth=",
+                "-ImageHeight=",
+                "-Rotation=",
+                "-Orientation=",
+                "-Duration=",
+                "-MediaDuration=",
+                "-TrackDuration=",
+                "-MatrixStructure=",
+            ])
+
+        if exif_dt_str:
+            dt_with_tz = f"{exif_dt_str}{tz_offset}" if tz_offset else exif_dt_str
+            cmd.extend([
+                f"-CreateDate={exif_dt_str}",
+                f"-ModifyDate={exif_dt_str}",
+                f"-TrackCreateDate={exif_dt_str}",
+                f"-TrackModifyDate={exif_dt_str}",
+                f"-MediaCreateDate={exif_dt_str}",
+                f"-MediaModifyDate={exif_dt_str}",
+                f"-Keys:CreationDate={dt_with_tz}",
+            ])
+
+        if meta:
+            if meta.latitude is not None and meta.longitude is not None:
+                alt = meta.altitude if meta.altitude is not None else 0.0
+                cmd.append(f"-Keys:GPSCoordinates={meta.latitude} {meta.longitude} {alt}")
+            if meta.make:
+                cmd.append(f"-Keys:Make={meta.make}")
+            if meta.model:
+                cmd.append(f"-Keys:Model={meta.model}")
+
+        cmd.extend(["-overwrite_original", str(dest_video)])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+            exiftool_ok = (proc.returncode == 0)
+        except Exception:
+            exiftool_ok = False
+
+    if parsed_dt is not None:
+        try:
+            ts = parsed_dt.timestamp()
+            os.utime(dest_video, (ts, ts))
+        except Exception:
+            pass
+
+    return exiftool_ok
 
 
 def save_image_with_metadata(

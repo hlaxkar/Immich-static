@@ -38,6 +38,8 @@ async function refreshHealth() {
   const immichDet = document.getElementById("immichDetails");
   const backendInd = document.getElementById("backendIndicator");
   const backendDet = document.getElementById("backendDetails");
+  const editorInd = document.getElementById("editorIndicator");
+  const editorDet = document.getElementById("editorDetails");
 
   chrome.runtime.sendMessage({ type: "CHECK_HEALTH" }, (response) => {
     if (chrome.runtime.lastError || !response?.success) {
@@ -45,10 +47,12 @@ async function refreshHealth() {
       immichDet.textContent = "Health check failed";
       backendInd.className = "pop-indicator pop-ind-err";
       backendDet.textContent = "Health check failed";
+      editorInd.className = "pop-indicator pop-ind-err";
+      editorDet.textContent = "Health check failed";
       return;
     }
 
-    const { immich, backend } = response.health;
+    const { immich, backend, editor } = response.health;
 
     // Immich Server
     if (immich.online) {
@@ -70,6 +74,16 @@ async function refreshHealth() {
     } else {
       backendInd.className = "pop-indicator pop-ind-off";
       backendDet.textContent = "Offline (run `immich-static serve`)";
+    }
+
+    // Video Editor Server
+    if (editor?.online) {
+      editorInd.className = "pop-indicator pop-ind-ok";
+      const mount = editor.libraryMount ? "Mounted" : "API";
+      editorDet.textContent = `Online (${editor.uptime}s uptime, ${mount})`;
+    } else {
+      editorInd.className = "pop-indicator pop-ind-off";
+      editorDet.textContent = "Offline (run `immich-static editor-serve`)";
     }
   });
 }

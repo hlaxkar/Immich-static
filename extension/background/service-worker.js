@@ -8,6 +8,10 @@ const DEFAULT_CONFIG = {
   immichApiKey: "",
   backendUrl: "http://localhost:9001",
   backendSecret: "",
+  editorBackendUrl: "http://localhost:9002",
+  editorBackendSecret: "",
+  editorQuality: "balanced",
+  editorTrashOriginal: true,
   pinnedAlbums: [],
   extractMode: "exact", // "exact" | "smart_sharp"
   extractFormat: "jpg", // "jpg" | "png"
@@ -44,7 +48,7 @@ async function getConfig() {
 // Message listener for proxying API calls, downloads, and health checks
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === "PROXY_FETCH") {
-    handleProxyFetch(request.url, request.options)
+    handleProxyFetch(request.url, request.options, sender)
       .then((data) => sendResponse({ success: true, data }))
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true; // Keep channel open for async response
@@ -80,7 +84,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
  * Executes a fetch request inside the background service worker
  * to bypass CORS and mixed-content limitations, with strict origin whitelisting.
  */
-async function handleProxyFetch(url, options = {}) {
+async function handleProxyFetch(url, options = {}, sender = null) {
   const config = await getConfig();
 
   // Security Guard: Validate destination origin against configured endpoints
@@ -91,6 +95,9 @@ async function handleProxyFetch(url, options = {}) {
     throw new Error("Invalid request URL");
   }
 
+  // Extension pages (e.g. options.html testing unsaved URLs) are trusted; content scripts are strictly allowlisted.
+  const isTrustedExtensionPage = Boolean(sender && sender.id === chrome.runtime.id && !sender.tab);
+
   const allowedOrigins = [];
   if (config.immichUrl) {
     try { allowedOrigins.push(new URL(config.immichUrl).origin); } catch (_) {}
@@ -98,8 +105,11 @@ async function handleProxyFetch(url, options = {}) {
   if (config.backendUrl) {
     try { allowedOrigins.push(new URL(config.backendUrl).origin); } catch (_) {}
   }
+  if (config.editorBackendUrl) {
+    try { allowedOrigins.push(new URL(config.editorBackendUrl).origin); } catch (_) {}
+  }
 
-  const isAllowed = allowedOrigins.some((origin) => origin === targetOrigin);
+  const isAllowed = isTrustedExtensionPage || allowedOrigins.some((origin) => origin === targetOrigin);
   if (!isAllowed) {
     throw new Error(`Unauthorized fetch destination: ${targetOrigin}. Requests can only be sent to configured Immich or Backend URLs.`);
   }
@@ -134,6 +144,7 @@ async function checkAllHealth() {
   const results = {
     immich: { online: false, version: null, error: null },
     backend: { online: false, uptime: null, libraryMount: null, error: null },
+    editor: { online: false, uptime: null, libraryMount: null, error: null },
   };
 
   if (config?.immichUrl) {
@@ -167,6 +178,25 @@ async function checkAllHealth() {
       }
     } catch (e) {
       results.backend.error = e.message;
+    }
+  }
+
+  if (config?.editorBackendUrl) {
+    try {
+      const headers = {};
+      const secret = (config.editorBackendSecret || config.backendSecret || "").trim();
+      if (secret) headers["X-Webhook-Secret"] = secret;
+      const resp = await fetch(`${config.editorBackendUrl.replace(/\/+$/, "")}/api/editor/health`, { headers });
+      if (resp.ok) {
+        const body = await resp.json();
+        results.editor.online = true;
+        results.editor.uptime = body.uptime_seconds;
+        results.editor.libraryMount = body.library_mount;
+      } else {
+        results.editor.error = `HTTP ${resp.status}`;
+      }
+    } catch (e) {
+      results.editor.error = e.message;
     }
   }
 

@@ -2,6 +2,7 @@
 immich_static.client — Robust REST API client for Immich server.
 """
 
+import http.client
 import json
 import mimetypes
 import os
@@ -11,7 +12,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 class ImmichClient:
@@ -49,6 +50,67 @@ class ImmichClient:
     def get_asset_info(self, asset_id: str) -> Dict[str, Any]:
         """Retrieves detailed metadata for a single asset."""
         return self._request("GET", f"/api/assets/{asset_id}") or {}
+
+    def get_asset_albums(self, asset_id: str) -> List[Dict[str, Any]]:
+        """Retrieves all albums containing the specified asset."""
+        res = self._request("GET", f"/api/albums?assetId={urllib.parse.quote(str(asset_id))}")
+        return res if isinstance(res, list) else []
+
+    def update_asset(self, asset_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates mutable metadata fields on a single Immich asset."""
+        if not payload:
+            return {}
+        try:
+            return self._request("PUT", f"/api/assets/{asset_id}", payload) or {}
+        except RuntimeError as e:
+            # Fallback to bulk PUT /api/assets if single-asset route differs in installed version
+            if "HTTP 404" in str(e) or "HTTP 405" in str(e):
+                bulk_payload = dict(payload)
+                bulk_payload["ids"] = [asset_id]
+                return self._request("PUT", "/api/assets", bulk_payload) or {}
+            raise
+
+    def copy_asset_info(
+        self,
+        source_id: str,
+        target_id: str,
+        albums: bool = True,
+        favorite: bool = True,
+        shared_links: bool = False,
+        sidecar: bool = True,
+        stack: bool = True,
+        tags: bool = True,
+    ) -> Any:
+        """Copies supported asset metadata/associations from source asset to target asset."""
+        payload = {
+            "sourceId": source_id,
+            "targetId": target_id,
+            "albums": albums,
+            "favorite": favorite,
+            "sharedLinks": shared_links,
+            "sidecar": sidecar,
+            "stack": stack,
+            "tags": tags,
+        }
+        try:
+            return self._request("PUT", "/api/assets/copy", payload)
+        except RuntimeError as e:
+            # Retry with minimal payload in case installed Immich rejects optional flags
+            if "HTTP 400" in str(e):
+                return self._request("PUT", "/api/assets/copy", {
+                    "sourceId": source_id,
+                    "targetId": target_id,
+                })
+            raise
+
+    def delete_assets(self, asset_ids: List[str], force: bool = False) -> Any:
+        """Moves assets to Immich Trash (force=False) or permanently deletes them (force=True)."""
+        if not asset_ids:
+            return None
+        return self._request("DELETE", "/api/assets", {
+            "ids": list(asset_ids),
+            "force": bool(force),
+        })
 
     def download_asset(self, asset_id: str, target_path: Path) -> Path:
         """Downloads original asset binary to local target path."""
@@ -265,6 +327,10 @@ class ImmichClient:
         except Exception:
             return []
 
+    def create_tag(self, tag_name: str) -> Dict[str, Any]:
+        """Creates a new tag in Immich."""
+        return self._request("POST", "/api/tags", {"name": tag_name}) or {}
+
     def delete_tag(self, tag_id: str):
         """Deletes a tag by ID from Immich."""
         try:
@@ -309,53 +375,136 @@ class ImmichClient:
                     except Exception:
                         pass
 
-    def upload_asset(self, file_path: Path, created_at: Optional[Any] = None) -> Optional[Dict[str, Any]]:
-        """Uploads a still frame image to Immich multipart/form-data."""
-        boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-        filename = file_path.name
-        mime_type = mimetypes.guess_type(str(file_path))[0] or "image/jpeg"
-        with open(file_path, "rb") as f:
-            file_data = f.read()
-
-        if created_at:
+    @staticmethod
+    def _format_utc_iso(value: Optional[Any], fallback_mtime: Optional[float] = None) -> str:
+        """Formats a timestamp or ISO string into Immich UTC ISO-8601 format."""
+        if value:
             try:
-                if isinstance(created_at, (int, float)):
-                    dt = datetime.fromtimestamp(created_at, tz=timezone.utc)
-                    utc_time_str = dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-                else:
-                    dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")).astimezone(timezone.utc)
-                    utc_time_str = dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                if isinstance(value, (int, float)):
+                    dt = datetime.fromtimestamp(value, tz=timezone.utc)
+                    return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+                raw = str(value).strip()
+                iso_clean = raw.replace("Z", "+00:00")
+                try:
+                    dt = datetime.fromisoformat(iso_clean)
+                except ValueError:
+                    from immich_static.exif import parse_iso_datetime
+                    _, _, dt = parse_iso_datetime(raw)
+
+                if dt is not None:
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
             except Exception:
-                utc_time_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        else:
-            utc_time_str = datetime.fromtimestamp(file_path.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                pass
+        if fallback_mtime is not None:
+            return datetime.fromtimestamp(fallback_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-        device_asset_id = f"{file_path.stem}-{uuid.uuid4().hex[:8]}"
+    @staticmethod
+    def _sanitize_header_filename(filename: str) -> str:
+        """Sanitizes a filename for safe inclusion in a quoted Content-Disposition header."""
+        cleaned = os.path.basename(str(filename or "upload.bin"))
+        cleaned = cleaned.replace("\r", "").replace("\n", "").replace('"', "'").replace("\\", "_")
+        return cleaned or "upload.bin"
 
-        parts = []
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"deviceAssetId\"\r\n\r\n{device_asset_id}\r\n".encode("utf-8"))
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"deviceId\"\r\n\r\nimmich-static\r\n".encode("utf-8"))
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"fileCreatedAt\"\r\n\r\n{utc_time_str}\r\n".encode("utf-8"))
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"fileModifiedAt\"\r\n\r\n{utc_time_str}\r\n".encode("utf-8"))
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"isFavorite\"\r\n\r\nfalse\r\n".encode("utf-8"))
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n".encode("utf-8"))
-        parts.append(file_data)
-        parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    def upload_asset(
+        self,
+        file_path: Path,
+        created_at: Optional[Any] = None,
+        modified_at: Optional[Any] = None,
+        device_asset_id: Optional[str] = None,
+        device_id: str = "immich-static",
+        is_favorite: bool = False,
+        is_archived: Optional[bool] = None,
+        visibility: Optional[str] = None,
+        duration: Optional[str] = None,
+        filename_override: Optional[str] = None,
+        timeout: int = 600,
+    ) -> Optional[Dict[str, Any]]:
+        """Streams an image or video asset to Immich via multipart/form-data without buffering the file in RAM."""
+        file_path = Path(file_path)
+        boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+        raw_filename = filename_override or file_path.name
+        filename = self._sanitize_header_filename(raw_filename)
+        mime_type = mimetypes.guess_type(filename)[0] or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+        file_stat = file_path.stat()
+        file_size = file_stat.st_size
 
-        body = b"".join(parts)
-        headers = {
-            "x-api-key": self.api_key,
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Accept": "application/json",
-        }
-        url = f"{self.base_url}/api/assets"
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        created_iso = self._format_utc_iso(created_at, fallback_mtime=file_stat.st_mtime)
+        modified_iso = self._format_utc_iso(modified_at, fallback_mtime=file_stat.st_mtime) if modified_at else created_iso
+        resolved_device_asset_id = device_asset_id or f"{file_path.stem}-{uuid.uuid4().hex[:8]}"
+
+        fields: List[Tuple[str, str]] = [
+            ("deviceAssetId", resolved_device_asset_id),
+            ("deviceId", device_id),
+            ("fileCreatedAt", created_iso),
+            ("fileModifiedAt", modified_iso),
+            ("isFavorite", "true" if is_favorite else "false"),
+        ]
+        if is_archived is not None:
+            fields.append(("isArchived", "true" if is_archived else "false"))
+        if visibility:
+            fields.append(("visibility", str(visibility)))
+        if duration:
+            fields.append(("duration", str(duration)))
+
+        prefix_parts = [
+            (
+                f"--{boundary}\r\n"
+                f"Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                f"{val}\r\n"
+            ).encode("utf-8")
+            for name, val in fields
+        ]
+        prefix_parts.append(
+            (
+                f"--{boundary}\r\n"
+                f"Content-Disposition: form-data; name=\"assetData\"; filename=\"{filename}\"\r\n"
+                f"Content-Type: {mime_type}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        prefix_bytes = b"".join(prefix_parts)
+        suffix_bytes = f"\r\n--{boundary}--\r\n".encode("utf-8")
+        total_length = len(prefix_bytes) + file_size + len(suffix_bytes)
+
+        parsed = urllib.parse.urlparse(f"{self.base_url}/api/assets")
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise RuntimeError(f"Invalid Immich base URL: {self.base_url}")
+
+        conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        req_path = parsed.path or "/api/assets"
+        if parsed.query:
+            req_path = f"{req_path}?{parsed.query}"
+
+        conn = conn_cls(parsed.hostname, port, timeout=timeout)
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                res_text = resp.read().decode("utf-8")
-                return json.loads(res_text) if res_text else None
-        except urllib.error.HTTPError as e:
-            err_msg = e.read().decode("utf-8")
-            raise RuntimeError(f"Immich upload failed ({e.code} {e.reason}): {err_msg}")
+            conn.putrequest("POST", req_path)
+            conn.putheader("x-api-key", self.api_key)
+            conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
+            conn.putheader("Content-Length", str(total_length))
+            conn.putheader("Accept", "application/json")
+            conn.endheaders()
+
+            conn.send(prefix_bytes)
+            with open(file_path, "rb") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+            conn.send(suffix_bytes)
+
+            resp = conn.getresponse()
+            resp_body = resp.read().decode("utf-8", errors="replace")
+            if resp.status >= 400:
+                raise RuntimeError(f"Immich upload failed ({resp.status} {resp.reason}): {resp_body}")
+            return json.loads(resp_body) if resp_body.strip() else None
+        except RuntimeError:
+            raise
         except Exception as e:
             raise RuntimeError(f"Immich upload request failed: {e}")
+        finally:
+            conn.close()

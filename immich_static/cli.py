@@ -9,9 +9,11 @@ import sys
 from immich_static import __version__
 from immich_static.core import CHECKPOINT_FILENAME, ENV, load_dotenv
 from immich_static.detect import run_detect
+from immich_static.editor import DEFAULT_EDITOR_DB_PATH, DEFAULT_EDITOR_WORK_DIR
+from immich_static.editor_server import run_cli_edit, run_editor_serve
 from immich_static.extract import run_extract
 from immich_static.server import run_serve
-from immich_static.service import run_service
+from immich_static.service import run_editor_service, run_service
 from immich_static.sync import run_pull, run_restore, run_stats, run_sync
 from immich_static.test_suite import run_test_cmd
 from immich_static.watch import run_watch
@@ -423,6 +425,119 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview generated systemd unit configuration without installing",
     )
     p_service.set_defaults(func=run_service)
+
+    # ─────────────────────────────────────────────
+    # SUBCOMMAND: EDITOR-SERVE (Separate Video Editor Daemon)
+    # ─────────────────────────────────────────────
+    p_editor_serve = subparsers.add_parser(
+        "editor-serve",
+        help="Run standalone Immich Video Editor server (isolated from static daemon).",
+        description="Starts the video editor HTTP server for rotation, cropping, trimming, and safe metadata-preserving replacement.",
+    )
+    p_editor_serve.add_argument(
+        "folder", nargs="?", default=os.environ.get("IMMICH_LIBRARY_PATH"),
+        help="Path to mounted Immich library directory (optional; falls back to API download)",
+    )
+    p_editor_serve.add_argument(
+        "--host", default=os.environ.get("EDITOR_HOST", "0.0.0.0"),
+        help="Host interface to bind editor HTTP server (default: 0.0.0.0)",
+    )
+    p_editor_serve.add_argument(
+        "--port", type=int, default=int(os.environ.get("EDITOR_PORT", 9002)),
+        help="Port to listen for editor requests (default: 9002)",
+    )
+    p_editor_serve.add_argument(
+        "--secret", default=os.environ.get("EDITOR_SECRET") or os.environ.get("WEBHOOK_SECRET"),
+        help="Shared secret token for API authentication",
+    )
+    p_editor_serve.add_argument(
+        "--remote-prefix", default=os.environ.get("IMMICH_REMOTE_PATH_PREFIX"),
+        help="Remote path prefix to remap",
+    )
+    p_editor_serve.add_argument(
+        "--local-prefix", default=os.environ.get("IMMICH_LOCAL_PATH_PREFIX"),
+        help="Local path prefix replacement",
+    )
+    p_editor_serve.add_argument(
+        "--editor-db", default=os.environ.get("EDITOR_DB_PATH", DEFAULT_EDITOR_DB_PATH),
+        help="Path to separate SQLite database for editor jobs (default: ./editor_jobs.sqlite)",
+    )
+    p_editor_serve.add_argument(
+        "--work-dir", default=os.environ.get("EDITOR_WORK_DIR", DEFAULT_EDITOR_WORK_DIR),
+        help="Directory for temporary FFmpeg job files (default: ./editor_jobs)",
+    )
+    p_editor_serve.add_argument(
+        "--threads", type=int, default=int(os.environ.get("EDITOR_FFMPEG_THREADS", 4)),
+        help="FFmpeg thread limit (default: 4)",
+    )
+    p_editor_serve.add_argument(
+        "--api-url", default=os.environ.get("IMMICH_API_URL"),
+        help="Immich API URL (required)",
+    )
+    p_editor_serve.add_argument(
+        "--api-key", default=os.environ.get("EDITOR_IMMICH_API_KEY") or os.environ.get("IMMICH_API_KEY"),
+        help="Immich API Key (defaults to EDITOR_IMMICH_API_KEY or IMMICH_API_KEY)",
+    )
+    p_editor_serve.set_defaults(func=run_editor_serve)
+
+    # ─────────────────────────────────────────────
+    # SUBCOMMAND: EDITOR-SERVICE (systemd for Video Editor)
+    # ─────────────────────────────────────────────
+    p_editor_service = subparsers.add_parser(
+        "editor-service",
+        help="Manage background systemd service for the separate Video Editor daemon.",
+        description="Installs, uninstalls, and manages immich-static-editor systemd service.",
+    )
+    p_editor_service.add_argument(
+        "action",
+        choices=["install", "uninstall", "status", "start", "stop", "restart", "logs"],
+        help="Service lifecycle action",
+    )
+    p_editor_service.add_argument(
+        "--port", type=int, default=int(os.environ.get("EDITOR_PORT", 9002)),
+        help="Port to listen on (for install action, default: 9002)",
+    )
+    p_editor_service.add_argument(
+        "--secret", default=None,
+        help="Shared secret token for editor API authentication (defaults to EDITOR_SECRET/WEBHOOK_SECRET via .env at runtime)",
+    )
+    p_editor_service.add_argument(
+        "--system", action="store_true",
+        help="Install as system-wide service instead of user service",
+    )
+    p_editor_service.add_argument(
+        "--dry-run", action="store_true",
+        help="Preview generated systemd unit configuration without installing",
+    )
+    p_editor_service.set_defaults(func=run_editor_service)
+
+    # ─────────────────────────────────────────────
+    # SUBCOMMAND: EDIT (Headless CLI Video Edit)
+    # ─────────────────────────────────────────────
+    p_edit = subparsers.add_parser(
+        "edit",
+        help="Edit a single Immich video via CLI (rotate, trim, crop) and optionally replace.",
+        description="Processes an Immich video locally/via API and optionally uploads & reconciles metadata.",
+    )
+    p_edit.add_argument("asset_id", help="Immich asset UUID to edit")
+    p_edit.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=0, help="Clockwise rotation degrees")
+    p_edit.add_argument("--start", type=float, default=None, help="Trim start time in seconds")
+    p_edit.add_argument("--end", type=float, default=None, help="Trim end time in seconds")
+    p_edit.add_argument("--crop", type=str, default=None, help="Crop rectangle 'x,y,width,height' in post-rotation pixels")
+    p_edit.add_argument("--no-audio", dest="remove_audio", action="store_true", help="Remove audio track from output video")
+    p_edit.add_argument("--reencode", action="store_true", help="Force H.264 re-encode instead of lossless stream copy")
+    p_edit.add_argument("--quality", choices=["high", "balanced", "compact"], default="balanced", help="Encoding preset (when re-encoding)")
+    p_edit.add_argument("--commit", action="store_true", help="Upload and replace in Immich (preserving albums, tags, timestamps)")
+    p_edit.add_argument("--keep-original", action="store_true", help="Keep original instead of trashing when --commit is set")
+    p_edit.add_argument("--folder", default=os.environ.get("IMMICH_LIBRARY_PATH"), help="Local Immich library mount")
+    p_edit.add_argument("--remote-prefix", default=os.environ.get("IMMICH_REMOTE_PATH_PREFIX"))
+    p_edit.add_argument("--local-prefix", default=os.environ.get("IMMICH_LOCAL_PATH_PREFIX"))
+    p_edit.add_argument("--editor-db", default=os.environ.get("EDITOR_DB_PATH", DEFAULT_EDITOR_DB_PATH))
+    p_edit.add_argument("--work-dir", default=os.environ.get("EDITOR_WORK_DIR", DEFAULT_EDITOR_WORK_DIR))
+    p_edit.add_argument("--threads", type=int, default=int(os.environ.get("EDITOR_FFMPEG_THREADS", 4)))
+    p_edit.add_argument("--api-url", default=os.environ.get("IMMICH_API_URL"))
+    p_edit.add_argument("--api-key", default=os.environ.get("EDITOR_IMMICH_API_KEY") or os.environ.get("IMMICH_API_KEY"))
+    p_edit.set_defaults(func=run_cli_edit)
 
     # ─────────────────────────────────────────────
     # SUBCOMMAND: TEST

@@ -16,14 +16,14 @@ def is_systemd_available() -> bool:
     return shutil.which("systemctl") is not None
 
 
-def get_service_paths(is_user_mode: bool) -> Tuple_Path_Cmd:
+def get_service_paths(is_user_mode: bool, service_name: str = "immich-static") -> Tuple_Path_Cmd:
     if is_user_mode:
         user_dir = Path.home() / ".config" / "systemd" / "user"
-        unit_file = user_dir / "immich-static.service"
+        unit_file = user_dir / f"{service_name}.service"
         cmd_prefix = ["systemctl", "--user"]
     else:
         system_dir = Path("/etc/systemd/system")
-        unit_file = system_dir / "immich-static.service"
+        unit_file = system_dir / f"{service_name}.service"
         cmd_prefix = ["sudo", "systemctl"] if os.geteuid() != 0 else ["systemctl"]
     return unit_file, cmd_prefix
 
@@ -38,15 +38,17 @@ def generate_unit_content(
     serve_args: List[str],
     is_user_mode: bool,
     user: str,
+    subcommand: str = "serve",
+    description: str = "Immich Static Video Webhook Daemon",
 ) -> str:
     args_str = " ".join(serve_args) if serve_args else ""
-    exec_start = f"{python_exec} -m immich_static.cli serve {args_str}".strip()
+    exec_start = f"{python_exec} -m immich_static.cli {subcommand} {args_str}".strip()
     env_line = f"EnvironmentFile=-{env_file.resolve()}" if env_file and env_file.is_file() else ""
     target = "default.target" if is_user_mode else "multi-user.target"
     user_line = "" if is_user_mode else f"User={user}\n"
 
     content = f"""[Unit]
-Description=Immich Static Video Webhook Daemon
+Description={description}
 After=network.target
 
 [Service]
@@ -72,6 +74,9 @@ def install_service(
     system_wide: bool = False,
     dry_run: bool = False,
     extra_args: Optional[List[str]] = None,
+    service_name: str = "immich-static",
+    subcommand: str = "serve",
+    description: str = "Immich Static Video Webhook Daemon",
 ):
     """Installs and starts the immich-static systemd service."""
     if not is_systemd_available():
@@ -79,7 +84,7 @@ def install_service(
         return 1
 
     is_user_mode = not system_wide and os.geteuid() != 0
-    unit_file, cmd_prefix = get_service_paths(is_user_mode)
+    unit_file, cmd_prefix = get_service_paths(is_user_mode, service_name=service_name)
 
     python_exec = sys.executable
     working_dir = Path.cwd().resolve()
@@ -104,6 +109,8 @@ def install_service(
         serve_args=serve_args,
         is_user_mode=is_user_mode,
         user=user,
+        subcommand=subcommand,
+        description=description,
     )
 
     mode_label = "User service (~/.config/systemd/user)" if is_user_mode else "System service (/etc/systemd/system)"
@@ -123,7 +130,7 @@ def install_service(
         print("-" * 50)
         print("Commands that would run:")
         print(f"   {' '.join(cmd_prefix)} daemon-reload")
-        print(f"   {' '.join(cmd_prefix)} enable --now immich-static")
+        print(f"   {' '.join(cmd_prefix)} enable --now {service_name}")
         if is_user_mode:
             print(f"   loginctl enable-linger {user}")
         return 0
@@ -153,7 +160,7 @@ def install_service(
     print("✅ systemd daemon reloaded.")
 
     # Enable and start
-    subprocess.run(cmd_prefix + ["enable", "--now", "immich-static"], check=True)
+    subprocess.run(cmd_prefix + ["enable", "--now", service_name], check=True)
     print("🚀 Service enabled and started successfully!")
 
     # Enable lingering for user mode so it runs on boot without login
@@ -165,29 +172,30 @@ def install_service(
             pass
 
     print("\n💡 Service Management Commands:")
+    cli_cmd = "editor-service" if service_name == "immich-static-editor" else "service"
     if is_user_mode:
-        print("   • Status  : immich-static service status (or systemctl --user status immich-static)")
-        print("   • Logs    : immich-static service logs   (or journalctl --user -u immich-static -f)")
-        print("   • Stop    : immich-static service stop   (or systemctl --user stop immich-static)")
-        print("   • Restart : immich-static service restart (or systemctl --user restart immich-static)")
+        print(f"   • Status  : immich-static {cli_cmd} status (or systemctl --user status {service_name})")
+        print(f"   • Logs    : immich-static {cli_cmd} logs   (or journalctl --user -u {service_name} -f)")
+        print(f"   • Stop    : immich-static {cli_cmd} stop   (or systemctl --user stop {service_name})")
+        print(f"   • Restart : immich-static {cli_cmd} restart (or systemctl --user restart {service_name})")
     else:
-        print("   • Status  : sudo systemctl status immich-static")
-        print("   • Logs    : sudo journalctl -u immich-static -f")
-        print("   • Stop    : sudo systemctl stop immich-static")
-        print("   • Restart : sudo systemctl restart immich-static")
+        print(f"   • Status  : sudo systemctl status {service_name}")
+        print(f"   • Logs    : sudo journalctl -u {service_name} -f")
+        print(f"   • Stop    : sudo systemctl stop {service_name}")
+        print(f"   • Restart : sudo systemctl restart {service_name}")
 
     return 0
 
 
-def uninstall_service(system_wide: bool = False):
-    """Stops, disables, and removes the immich-static systemd service."""
+def uninstall_service(system_wide: bool = False, service_name: str = "immich-static"):
+    """Stops, disables, and removes the systemd service."""
     is_user_mode = not system_wide and os.geteuid() != 0
-    unit_file, cmd_prefix = get_service_paths(is_user_mode)
+    unit_file, cmd_prefix = get_service_paths(is_user_mode, service_name=service_name)
 
-    print(f"🛑 Stopping and disabling immich-static service...")
+    print(f"🛑 Stopping and disabling {service_name} service...")
     try:
-        subprocess.run(cmd_prefix + ["stop", "immich-static"], check=False)
-        subprocess.run(cmd_prefix + ["disable", "immich-static"], check=False)
+        subprocess.run(cmd_prefix + ["stop", service_name], check=False)
+        subprocess.run(cmd_prefix + ["disable", service_name], check=False)
     except Exception:
         pass
 
@@ -203,16 +211,16 @@ def uninstall_service(system_wide: bool = False):
     return 0
 
 
-def run_service_cmd(action: str, system_wide: bool = False):
+def run_service_cmd(action: str, system_wide: bool = False, service_name: str = "immich-static"):
     """Controls service state (status, start, stop, restart, logs)."""
     is_user_mode = not system_wide and os.geteuid() != 0
-    _, cmd_prefix = get_service_paths(is_user_mode)
+    _, cmd_prefix = get_service_paths(is_user_mode, service_name=service_name)
 
     if action == "logs":
         log_cmd = ["journalctl"]
         if is_user_mode:
             log_cmd.append("--user")
-        log_cmd.extend(["-u", "immich-static", "-f"])
+        log_cmd.extend(["-u", service_name, "-f"])
         try:
             subprocess.run(log_cmd)
         except KeyboardInterrupt:
@@ -220,7 +228,7 @@ def run_service_cmd(action: str, system_wide: bool = False):
         return 0
 
     if action in ("status", "start", "stop", "restart"):
-        subprocess.run(cmd_prefix + [action, "immich-static"])
+        subprocess.run(cmd_prefix + [action, service_name])
         return 0
 
     print(f"❌ Unknown action: {action}")
@@ -241,3 +249,27 @@ def run_service(args: Any):
         uninstall_service(system_wide=system_wide)
     else:
         run_service_cmd(action, system_wide=system_wide)
+
+
+def run_editor_service(args: Any):
+    """CLI dispatcher for the editor-service subcommand (separate systemd unit)."""
+    action = getattr(args, "action", "status")
+    system_wide = getattr(args, "system", False)
+    dry_run = getattr(args, "dry_run", False)
+
+    if action == "install":
+        port = int(getattr(args, "port", 9002) or 9002)
+        secret = getattr(args, "secret", None)
+        install_service(
+            port=port,
+            secret=secret,
+            system_wide=system_wide,
+            dry_run=dry_run,
+            service_name="immich-static-editor",
+            subcommand="editor-serve",
+            description="Immich Video Editor Daemon",
+        )
+    elif action == "uninstall":
+        uninstall_service(system_wide=system_wide, service_name="immich-static-editor")
+    else:
+        run_service_cmd(action, system_wide=system_wide, service_name="immich-static-editor")

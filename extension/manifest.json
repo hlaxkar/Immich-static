@@ -40,14 +40,27 @@
       "js": [
         "shared/immich-api.js",
         "shared/backend-api.js",
+        "shared/editor-api.js",
         "content/toast.js",
         "content/shortcuts.js",
+        "content/video-editor.js",
         "content/content.js"
       ],
       "css": [
         "content/content.css"
       ],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "content/video-editor.css"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ]
 }
