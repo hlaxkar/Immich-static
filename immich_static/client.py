@@ -12,7 +12,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 
 class ImmichClient:
@@ -46,6 +46,10 @@ class ImmichClient:
     def ping(self) -> dict:
         """Verifies server connectivity and authentication."""
         return self._request("GET", "/api/server/version")
+
+    def get_current_user(self) -> Dict[str, Any]:
+        """Retrieves the authenticated Immich user profile for the configured API key."""
+        return self._request("GET", "/api/users/me") or {}
 
     def get_asset_info(self, asset_id: str) -> Dict[str, Any]:
         """Retrieves detailed metadata for a single asset."""
@@ -422,6 +426,7 @@ class ImmichClient:
         duration: Optional[str] = None,
         filename_override: Optional[str] = None,
         timeout: int = 600,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Streams an image or video asset to Immich via multipart/form-data without buffering the file in RAM."""
         file_path = Path(file_path)
@@ -489,12 +494,19 @@ class ImmichClient:
             conn.endheaders()
 
             conn.send(prefix_bytes)
+            bytes_sent = 0
             with open(file_path, "rb") as f:
                 while True:
                     chunk = f.read(1024 * 1024)
                     if not chunk:
                         break
                     conn.send(chunk)
+                    bytes_sent += len(chunk)
+                    if progress_callback:
+                        try:
+                            progress_callback(bytes_sent, file_size)
+                        except Exception:
+                            pass
             conn.send(suffix_bytes)
 
             resp = conn.getresponse()

@@ -83,7 +83,7 @@ class EditorApi {
   }
 
   async probeAsset(assetId) {
-    return this._request(`/api/editor/assets/${encodeURIComponent(assetId)}`, { timeoutMs: 60000 });
+    return this._request(`/api/editor/assets/${encodeURIComponent(assetId)}`, { timeoutMs: 180000 });
   }
 
   async createJob({ assetId, operations, output }) {
@@ -106,11 +106,11 @@ class EditorApi {
     });
   }
 
-  async commitJob(jobId, trashOriginal = true) {
+  async commitJob(jobId, trashOriginal = true, asyncMode = true) {
     return this._request(`/api/editor/jobs/${encodeURIComponent(jobId)}/commit`, {
       method: "POST",
-      body: { trashOriginal: Boolean(trashOriginal) },
-      timeoutMs: 300000,
+      body: { trashOriginal: Boolean(trashOriginal), async: Boolean(asyncMode) },
+      timeoutMs: asyncMode ? 30000 : 300000,
     });
   }
 

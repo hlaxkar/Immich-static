@@ -36,6 +36,10 @@ class VideoMetadata:
     aspect_ratio: str = "unknown"
     has_audio: bool = False
     codec: str = "unknown"
+    pix_fmt: str = ""
+    color_transfer: str = ""
+    color_primaries: str = ""
+    is_hdr: bool = False
     filesize_bytes: int = 0
     creation_time: Optional[str] = None
     make: Optional[str] = None
@@ -406,6 +410,16 @@ def probe_video(
                 meta.width = int(s.get("width", 0))
                 meta.height = int(s.get("height", 0))
                 meta.codec = s.get("codec_name", "unknown")
+                meta.pix_fmt = str(s.get("pix_fmt") or "")
+                meta.color_transfer = str(s.get("color_transfer") or "")
+                meta.color_primaries = str(s.get("color_primaries") or "")
+                meta.is_hdr = (
+                    meta.color_transfer.lower() in ("smpte2084", "arib-std-b67")
+                    or (
+                        any(t in meta.pix_fmt.lower() for t in ("10le", "10be", "p010"))
+                        and meta.color_primaries.lower() in ("bt2020",)
+                    )
+                )
 
                 # Detect clockwise display rotation from Display Matrix side_data (CCW) or stream tags (CW)
                 cw_rot = 0

@@ -91,8 +91,13 @@ class VideoEditorModal {
   close() {
     if (!this.isOpen) return;
     const activeStatuses = ["queued", "snapshotting", "resolving", "downloading", "processing", "tagging_file", "validating"];
-    if (this.currentJob?.job_id && activeStatuses.includes(this.currentJob.status)) {
-      this.app.editorApi?.cancelJob(this.currentJob.job_id).catch(() => {});
+    const discardableStatuses = ["ready_to_commit", "failed", "cancelled"];
+    const jid = this.currentJob?.job_id;
+    const st = this.currentJob?.status;
+    if (jid && activeStatuses.includes(st)) {
+      this.app.editorApi?.cancelJob(jid).catch(() => {});
+    } else if (jid && discardableStatuses.includes(st)) {
+      this.app.editorApi?.deleteJob(jid).catch(() => {});
     }
     this._stopPolling();
     window.removeEventListener("keydown", this._keyHandler, true);
@@ -438,16 +443,49 @@ class VideoEditorModal {
 
   _onKeyDown(e) {
     if (!this.isOpen) return;
+    const targetTag = (e.composedPath?.()[0] || e.target)?.tagName;
+    const isInput = targetTag === "INPUT" || targetTag === "SELECT" || targetTag === "TEXTAREA";
+
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      this.close();
+      if (this.shadow?.getElementById("ive-confirm-overlay")?.style.display === "flex") {
+        this._closeConfirmDialog();
+      } else {
+        this.close();
+      }
       return;
     }
-    if (e.key === " " && e.target?.tagName !== "INPUT" && e.target?.tagName !== "SELECT") {
-      e.preventDefault();
+
+    // Prevent Immich Web UI global hotkeys (←/→/f/a/Delete/etc.) from firing underneath the modal
+    if (!isInput) {
       e.stopPropagation();
+    } else {
+      return;
+    }
+
+    if (e.key === " ") {
+      e.preventDefault();
       this.shadow?.getElementById("ive-play-btn")?.click();
+    } else if (e.key === "[") {
+      e.preventDefault();
+      this.shadow?.getElementById("ive-set-start")?.click();
+    } else if (e.key === "]") {
+      e.preventDefault();
+      this.shadow?.getElementById("ive-set-end")?.click();
+    } else if (e.key === ",") {
+      e.preventDefault();
+      this.shadow?.getElementById("ive-step-back")?.click();
+    } else if (e.key === ".") {
+      e.preventDefault();
+      this.shadow?.getElementById("ive-step-fwd")?.click();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const video = this.shadow?.getElementById("ive-video");
+      if (video) {
+        const delta = e.key === "ArrowLeft" ? -1.0 : 1.0;
+        video.currentTime = Math.max(0, Math.min(video.duration || 99999, (video.currentTime || 0) + delta));
+      }
     }
   }
 
@@ -892,18 +930,26 @@ class VideoEditorModal {
       ? `${this.crop.width}×${this.crop.height} at (${this.crop.x}, ${this.crop.y})`
       : "Full frame (drag on video to crop)";
 
-    const willLossless = this.crop === null && this.losslessMode;
+    const canLossless = this.probeInfo?.canLossless !== false;
+    const totalDur = Number(this.probeInfo?.duration || 0);
+    const hasTrim = this.trimStart > 0.05 || (totalDur > 0 && this.trimEnd < totalDur - 0.05);
+    const willLossless = this.crop === null && this.losslessMode && canLossless;
     const modeHint = this.shadow.getElementById("ive-mode-hint");
     const qualitySelect = this.shadow.getElementById("ive-quality-select");
     const losslessToggle = this.shadow.getElementById("ive-lossless-toggle");
     if (modeHint && qualitySelect && losslessToggle) {
-      losslessToggle.disabled = this.crop !== null;
+      losslessToggle.disabled = (this.crop !== null || !canLossless);
       qualitySelect.disabled = willLossless;
       if (this.crop !== null) {
         modeHint.textContent = "🎞️ Re-encode required (crop selected)";
         modeHint.style.color = "#fbbf24";
+      } else if (!canLossless) {
+        modeHint.textContent = "🎞️ Re-encode required (source container/codec)";
+        modeHint.style.color = "#fbbf24";
       } else if (willLossless) {
-        modeHint.textContent = "⚡ Lossless stream copy (zero quality loss)";
+        modeHint.textContent = hasTrim
+          ? "⚡ Lossless copy (trim snaps to nearest keyframe)"
+          : "⚡ Lossless stream copy (zero quality loss)";
         modeHint.style.color = "#34d399";
       } else {
         modeHint.textContent = "🎞️ Re-encode mode (frame-accurate trim)";
@@ -912,11 +958,22 @@ class VideoEditorModal {
     }
 
     const isProcessing = this.currentJob && ["queued", "snapshotting", "resolving", "downloading", "processing", "tagging_file", "validating"].includes(this.currentJob.status);
+    const isCommitting = this.currentJob?.status === "committing";
+    const isRecovery = this.currentJob?.status === "recovery_required";
     const isReady = this.currentJob && ["ready_to_commit", "recovery_required"].includes(this.currentJob.status);
 
-    this.shadow.getElementById("ive-process-btn").disabled = isProcessing || !this._hasPendingEdits();
+    this.shadow.getElementById("ive-process-btn").disabled = isProcessing || isCommitting || !this._hasPendingEdits();
     this.shadow.getElementById("ive-cancel-btn").style.display = isProcessing ? "inline-flex" : "none";
-    this.shadow.getElementById("ive-commit-btn").style.display = isReady ? "inline-flex" : "none";
+    const commitBtn = this.shadow.getElementById("ive-commit-btn");
+    commitBtn.style.display = (isReady || isCommitting) ? "inline-flex" : "none";
+    commitBtn.disabled = isCommitting;
+    if (isCommitting) {
+      commitBtn.textContent = "Uploading & Restoring Metadata...";
+    } else if (isRecovery) {
+      commitBtn.textContent = "Resume Interrupted Replacement";
+    } else {
+      commitBtn.textContent = "Save & Replace in Immich";
+    }
     this.shadow.getElementById("ive-preview-toggle-row").style.display = (isReady && this.previewUrl) ? "flex" : "none";
   }
 
@@ -967,7 +1024,7 @@ class VideoEditorModal {
     }
   }
 
-  _startPolling() {
+  _startPolling(mode = "process") {
     this._stopPolling();
     this.pollTimer = setInterval(async () => {
       if (!this.currentJob?.job_id) return;
@@ -977,14 +1034,33 @@ class VideoEditorModal {
         this._showProgress(job);
         this._updateEditButtonsState();
 
-        if (job.status === "ready_to_commit") {
-          this._stopPolling();
-          this.previewUrl = this.app.editorApi.getPreviewUrl(job.job_id, job.previewToken || null);
-          this._switchPreviewMode("rendered");
-        } else if (["failed", "cancelled", "completed"].includes(job.status)) {
-          this._stopPolling();
-          if (job.status === "failed") {
-            this._showError(job.error || "Video processing failed.");
+        if (mode === "process") {
+          if (job.status === "ready_to_commit") {
+            this._stopPolling();
+            this.previewUrl = this.app.editorApi.getPreviewUrl(job.job_id, job.previewToken || null);
+            this._switchPreviewMode("rendered");
+          } else if (["failed", "cancelled", "completed"].includes(job.status)) {
+            this._stopPolling();
+            if (job.status === "failed") {
+              this._showError(job.error || "Video processing failed.");
+            }
+          }
+        } else if (mode === "commit") {
+          if (job.status === "completed") {
+            this._stopPolling();
+            window.toast?.show({
+              message: `Replaced video cleanly! Albums: ${job.reconcile?.albumsRestored ?? 0}, Tags: ${job.reconcile?.tagsRestored ?? 0}`,
+              type: "success",
+              duration: 5500,
+            });
+            const newId = job.new_asset_id;
+            this.close();
+            if (newId && location.pathname.includes("/photos/")) {
+              location.href = `/photos/${encodeURIComponent(newId)}`;
+            }
+          } else if (["ready_to_commit", "recovery_required", "failed", "cancelled"].includes(job.status)) {
+            this._stopPolling();
+            this._showError(`Save & Replace failed: ${job.error || job.message || "Unknown error"}`);
           }
         }
       } catch (err) {
@@ -1036,11 +1112,22 @@ class VideoEditorModal {
     `;
 
     const warnEl = this.shadow.getElementById("ive-confirm-warn");
-    if (p.livePhotoVideoId || p.stackId) {
+    const warnings = [];
+    if (this.currentJob.status === "recovery_required" && this.currentJob.new_asset_id) {
+      warnings.push("Resuming interrupted replacement: the new video is already uploaded. Only metadata/album sync and original trashing will run.");
+    }
+    if (p.livePhotoVideoId) {
+      warnings.push("This video is part of a Motion/Live Photo. Replacing it creates a standalone video asset and breaks its link to the parent photo.");
+    }
+    if (p.stackId) {
+      warnings.push("This asset belongs to an Immich Stack. Replacing it creates a new asset outside the original stack linkage.");
+    }
+    if (this.trashOriginal) {
+      warnings.push("Replacing creates a new asset ID: existing shared links are not transferred, and Immich will re-run face recognition in the background.");
+    }
+    if (warnings.length > 0) {
       warnEl.style.display = "block";
-      warnEl.textContent = p.livePhotoVideoId
-        ? "Warning: This video is part of a Motion/Live Photo. Replacing it creates a standalone video asset and breaks its link to the parent photo."
-        : "Warning: This asset belongs to an Immich Stack. Replacing it creates a new asset outside the original stack linkage.";
+      warnEl.textContent = warnings.join(" ");
     } else {
       warnEl.style.display = "none";
       warnEl.textContent = "";
@@ -1057,27 +1144,32 @@ class VideoEditorModal {
   async _commitReplacement() {
     if (!this.currentJob?.job_id) return;
     this._clearError();
-    const commitBtn = this.shadow.getElementById("ive-commit-btn");
-    commitBtn.disabled = true;
-    commitBtn.textContent = "Uploading & Restoring Metadata...";
 
     try {
-      const res = await this.app.editorApi.commitJob(this.currentJob.job_id, this.trashOriginal);
-      window.toast?.show({
-        message: `Replaced video cleanly! Albums: ${res.reconcile?.albumsRestored ?? 0}, Tags: ${res.reconcile?.tagsRestored ?? 0}`,
-        type: "success",
-        duration: 5500,
-      });
-
-      const newId = res.newAssetId;
-      this.close();
-      if (newId && location.pathname.includes("/photos/")) {
-        location.href = `/photos/${encodeURIComponent(newId)}`;
+      const resp = await this.app.editorApi.commitJob(this.currentJob.job_id, this.trashOriginal, true);
+      if (resp.status === "completed") {
+        window.toast?.show({
+          message: `Replaced video cleanly! Albums: ${resp.reconcile?.albumsRestored ?? 0}, Tags: ${resp.reconcile?.tagsRestored ?? 0}`,
+          type: "success",
+          duration: 5500,
+        });
+        const newId = resp.newAssetId;
+        this.close();
+        if (newId && location.pathname.includes("/photos/")) {
+          location.href = `/photos/${encodeURIComponent(newId)}`;
+        }
+        return;
       }
+
+      if (resp.job) {
+        this.currentJob = resp.job;
+        this._showProgress(resp.job);
+      }
+      this._updateEditButtonsState();
+      this._startPolling("commit");
     } catch (err) {
       this._showError(`Save & Replace failed: ${err.message}`);
-      commitBtn.disabled = false;
-      commitBtn.textContent = "Save & Replace in Immich";
+      this._updateEditButtonsState();
     }
   }
 

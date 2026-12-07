@@ -959,6 +959,185 @@ def run_tests():
                 assert "mismatchedFields" in str(e) and "isFavorite" in str(e)
             assert not dl_state["trashed"], "Original was trashed despite verification failure!"
             print("   • Duplicate upload & metadata verification aborts protect original: OK")
+
+            # 3. Secret-enabled server must NOT allow wildcard CORS or ?secret= query param
+            sec_http = EditorHTTPServer(("127.0.0.1", 0), EditorRequestHandler, editor_service=s_svc, secret="top-secret")
+            sec_port = sec_http.server_address[1]
+            threading.Thread(target=sec_http.serve_forever, daemon=True).start()
+            try:
+                req_evil = urllib.request.Request(
+                    f"http://127.0.0.1:{sec_port}/health",
+                    headers={"Origin": "https://evil.example"},
+                )
+                with urllib.request.urlopen(req_evil, timeout=5) as resp:
+                    assert resp.headers.get("Access-Control-Allow-Origin") is None
+
+                req_ext = urllib.request.Request(
+                    f"http://127.0.0.1:{sec_port}/health",
+                    headers={"Origin": "chrome-extension://abcdefghijklmnop"},
+                )
+                with urllib.request.urlopen(req_ext, timeout=5) as resp:
+                    assert resp.headers.get("Access-Control-Allow-Origin") == "chrome-extension://abcdefghijklmnop"
+
+                req_qs = urllib.request.Request(
+                    f"http://127.0.0.1:{sec_port}/api/editor/jobs?secret=top-secret"
+                )
+                try:
+                    urllib.request.urlopen(req_qs, timeout=5)
+                    assert False, "Expected 401 when passing ?secret= in query string"
+                except urllib.error.HTTPError as e:
+                    assert e.code == 401
+                print("   • Strict CORS & ?secret= rejection verified: OK")
+            finally:
+                sec_http.shutdown()
+                sec_http.server_close()
+
+            # 4. Crash recovery (committing with new_asset_id already uploaded -> recovery_required -> resume without re-upload)
+            s_store.update_job(job2["job_id"], status="committing", new_asset_id=dup_id)
+            s_store.upsert_replacement(job2["job_id"], rot_id, state="uploaded", new_asset_id=dup_id)
+            recovered_cnt = s_store.recover_interrupted_jobs()
+            assert recovered_cnt >= 1
+            rec_job = s_store.get_job(job2["job_id"])
+            assert rec_job["status"] == "recovery_required"
+
+            # Fix favorite on mock asset so resumed commit passes verification without calling POST /api/assets again
+            prev_post = safety_immich.RequestHandlerClass
+            class RecoveryMockHandler(SafetyMockHandler):
+                def do_GET(self):
+                    if self.path == f"/api/assets/{dup_id}":
+                        return self._send(200, {
+                            "id": dup_id,
+                            "type": "VIDEO",
+                            "isFavorite": True,
+                            "tags": [],
+                            "exifInfo": {"dateTimeOriginal": "2024-07-01T12:00:00.000Z"},
+                        })
+                    return super().do_GET()
+                def do_POST(self):
+                    raise AssertionError("Crash recovery resume must NOT re-upload via POST /api/assets!")
+            safety_immich.RequestHandlerClass = RecoveryMockHandler
+            resumed = s_svc.commit_job(job2["job_id"], trash_original=True)
+            assert resumed["status"] == "completed"
+            assert resumed["newAssetId"] == dup_id
+            assert rot_id in dl_state["trashed"]
+            print("   • Crash recovery resume (no duplicate upload): OK")
+
+            # 5. Chained lossless rotation pixel verification (90° CW source + 90° CW edit => 180° CW; + 270° CW => 0°)
+            from PIL import Image
+            px_raw = TEST_DIR / "px_raw.mp4"
+            px_cw90 = TEST_DIR / "px_cw90.mp4"
+            px_180 = TEST_DIR / "px_180.mp4"
+            px_0 = TEST_DIR / "px_0.mp4"
+            px_png180 = TEST_DIR / "px_180.png"
+            px_png0 = TEST_DIR / "px_0.png"
+            subprocess.run([
+                "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=1",
+                "-vf", "drawbox=x=0:y=0:w=80:h=40:color=yellow:t=fill",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(px_raw),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([
+                "ffmpeg", "-y", "-display_rotation:v:0", "-90", "-i", str(px_raw), "-c", "copy", str(px_cw90),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            from immich_static.editor import build_ffmpeg_command
+            from immich_static.exif import probe_video as _probe_v
+            meta_cw90 = _probe_v(px_cw90)
+            assert meta_cw90.rotation == 90, f"Expected CW 90, got {meta_cw90.rotation}"
+            cmd_180 = build_ffmpeg_command(
+                px_cw90, px_180, {"rotation": 90, "trim": None, "crop": None, "removeAudio": False},
+                {"format": "mp4", "quality": "balanced", "crf": 20, "lossless": True},
+                has_audio=False, input_rotation=meta_cw90.rotation, lossless=True,
+            )
+            subprocess.run(cmd_180, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["ffmpeg", "-y", "-i", str(px_180), "-vframes", "1", str(px_png180)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            im180 = Image.open(px_png180).convert("RGB")
+            assert im180.size == (320, 180) and im180.getpixel((im180.width - 15, im180.height - 15))[0] > 200
+            cmd_0 = build_ffmpeg_command(
+                px_cw90, px_0, {"rotation": 270, "trim": None, "crop": None, "removeAudio": False},
+                {"format": "mp4", "quality": "balanced", "crf": 20, "lossless": True},
+                has_audio=False, input_rotation=meta_cw90.rotation, lossless=True,
+            )
+            subprocess.run(cmd_0, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["ffmpeg", "-y", "-i", str(px_0), "-vframes", "1", str(px_png0)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            im0 = Image.open(px_png0).convert("RGB")
+            assert im0.size == (320, 180) and im0.getpixel((15, 15))[0] > 200
+            print("   • Chained lossless rotation pixel verification (90->180 & 90->0): OK")
+
+            # 6. Cancel cleanup, TTL cleanup (preserving recovery_required), & owner boundary
+            owner_svc = EditorService(
+                client=s_client, store=s_store, work_dir=TEST_DIR / "editor_safety_work",
+                allowed_owner_id="different-user-999",
+            )
+            try:
+                owner_svc._check_owner({"id": rot_id, "ownerId": "owner-123"})
+                assert False, "Expected PermissionError for mismatched ownerId"
+            except PermissionError:
+                pass
+
+            cancel_job = s_svc.submit_job(rot_id, operations={"rotation": 180}, enqueue=False)
+            s_svc.process_job(cancel_job["job_id"])
+            c_dir = TEST_DIR / "editor_safety_work" / cancel_job["job_id"]
+            assert c_dir.is_dir()
+            s_svc.cancel_job(cancel_job["job_id"])
+            assert not c_dir.exists(), "Cancelled job directory must be cleaned up"
+
+            # Create one stale ready_to_commit dir and one protected recovery_required dir
+            stale_j = s_svc.submit_job(rot_id, operations={"rotation": 90}, enqueue=False)
+            s_svc.process_job(stale_j["job_id"])
+            prot_j = s_svc.submit_job(rot_id, operations={"rotation": 270}, enqueue=False)
+            s_svc.process_job(prot_j["job_id"])
+            with s_store._get_conn() as _conn:
+                _conn.execute("UPDATE editor_jobs SET updated_at = '2020-01-01T00:00:00Z' WHERE job_id = ?", (stale_j["job_id"],))
+                _conn.execute("UPDATE editor_jobs SET status = 'recovery_required', updated_at = '2020-01-01T00:00:00Z' WHERE job_id = ?", (prot_j["job_id"],))
+                _conn.commit()
+            s_svc.cleanup_stale_jobs(max_age_hours=1.0)
+            assert not (TEST_DIR / "editor_safety_work" / stale_j["job_id"]).exists()
+            assert (TEST_DIR / "editor_safety_work" / prot_j["job_id"]).exists()
+            print("   • Owner boundary, cancel cleanup & TTL sweep (recovery_required protected): OK")
+
+            # 7. Async commit endpoint (POST /commit {async: true} -> 202 -> poll completed)
+            async_http = EditorHTTPServer(("127.0.0.1", 0), EditorRequestHandler, editor_service=s_svc, secret="a-sec")
+            a_port = async_http.server_address[1]
+            threading.Thread(target=async_http.serve_forever, daemon=True).start()
+            try:
+                safety_immich.RequestHandlerClass = SafetyMockHandler
+                dl_state["upload_mode"] = "created"
+                # Return matching favorite/date on GET /api/assets/dup_id
+                class AsyncOkHandler(SafetyMockHandler):
+                    def do_GET(self):
+                        if self.path == f"/api/assets/{dup_id}":
+                            return self._send(200, {
+                                "id": dup_id, "type": "VIDEO", "isFavorite": True,
+                                "tags": [], "exifInfo": {"dateTimeOriginal": "2024-07-01T12:00:00.000Z"},
+                            })
+                        return super().do_GET()
+                safety_immich.RequestHandlerClass = AsyncOkHandler
+
+                a_job = s_svc.submit_job(rot_id, operations={"rotation": 90}, enqueue=False)
+                s_svc.process_job(a_job["job_id"])
+                req_ac = urllib.request.Request(
+                    f"http://127.0.0.1:{a_port}/api/editor/jobs/{a_job['job_id']}/commit",
+                    data=json.dumps({"trashOriginal": True, "async": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Webhook-Secret": "a-sec"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_ac, timeout=10) as resp:
+                    assert resp.status == 202
+                final_a = None
+                for _ in range(40):
+                    req_ag = urllib.request.Request(
+                        f"http://127.0.0.1:{a_port}/api/editor/jobs/{a_job['job_id']}",
+                        headers={"X-Webhook-Secret": "a-sec"},
+                    )
+                    with urllib.request.urlopen(req_ag, timeout=5) as resp:
+                        final_a = json.loads(resp.read().decode())
+                    if final_a["status"] in ("completed", "failed", "recovery_required"):
+                        break
+                    time.sleep(0.1)
+                assert final_a and final_a["status"] == "completed", f"Async commit failed: {final_a}"
+                print("   • Async commit endpoint (202 -> completed): OK")
+            finally:
+                async_http.shutdown()
+                async_http.server_close()
         finally:
             pub_http.shutdown()
             pub_http.server_close()

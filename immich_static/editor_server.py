@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 from urllib.parse import parse_qs, urlparse
 
 from immich_static.client import ImmichClient
@@ -48,10 +48,12 @@ class EditorHTTPServer(ThreadingHTTPServer):
         handler_class,
         editor_service: EditorService,
         secret: Optional[str] = None,
+        allowed_origins: Optional[Set[str]] = None,
     ):
         super().__init__(server_address, handler_class)
         self.editor_service = editor_service
         self.secret = secret
+        self.allowed_origins = set(allowed_origins or ())
 
     def make_preview_token(self, job_id: str) -> Optional[str]:
         if not self.secret:
@@ -76,10 +78,11 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
         return self.client_address[0] if self.client_address else "unknown"
 
     def _send_cors_headers(self):
-        origin = self.headers.get("Origin", "")
-        if self.server.secret:
-            self.send_header("Access-Control-Allow-Origin", "*")
-        elif origin.startswith(("chrome-extension://", "moz-extension://")):
+        origin = self.headers.get("Origin", "").strip()
+        if origin and (
+            origin.startswith(("chrome-extension://", "moz-extension://"))
+            or origin in self.server.allowed_origins
+        ):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
@@ -125,9 +128,6 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
             expected_tok = self.server.make_preview_token(preview_job_id)
             if expected_tok and hmac.compare_digest(query["token"][0].strip(), expected_tok):
                 return True
-
-        if "secret" in query and hmac.compare_digest(query["secret"][0].strip(), expected_clean):
-            return True
 
         return False
 
@@ -250,6 +250,8 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
             try:
                 info = self.server.editor_service.probe_asset(asset_id)
                 self._send_json(200, info)
+            except PermissionError as e:
+                self._send_json(403, {"error": str(e)})
             except ValueError as e:
                 self._send_json(400, {"error": str(e)})
             except Exception as e:
@@ -308,6 +310,8 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
                     "status": job["status"],
                     "job": enriched,
                 })
+            except PermissionError as e:
+                self._send_json(403, {"error": str(e)})
             except (json.JSONDecodeError, ValueError) as e:
                 self._send_json(400, {"error": str(e)})
             except Exception as e:
@@ -334,9 +338,20 @@ class EditorRequestHandler(BaseHTTPRequestHandler):
             try:
                 payload = self._read_json_body()
                 trash_orig = payload.get("trashOriginal")
-                _log(f"☁️  [COMMIT] Committing replacement for job {job_id}")
-                res = self.server.editor_service.commit_job(job_id, trash_original=trash_orig)
-                self._send_json(200, res)
+                is_async = bool(payload.get("async", False))
+                _log(f"☁️  [COMMIT] Committing replacement for job {job_id} (async={is_async})")
+                if is_async:
+                    job = self.server.editor_service.enqueue_commit(job_id, trash_original=trash_orig)
+                    self._send_json(202, {
+                        "jobId": job["job_id"],
+                        "status": job["status"],
+                        "job": self._attach_preview_token(job),
+                    })
+                else:
+                    res = self.server.editor_service.commit_job(job_id, trash_original=trash_orig)
+                    self._send_json(200, res)
+            except PermissionError as e:
+                self._send_json(403, {"error": str(e)})
             except json.JSONDecodeError as e:
                 self._send_json(400, {"error": f"Invalid JSON body: {e}"})
             except KeyError as e:
@@ -468,6 +483,12 @@ def run_editor_serve(args: Any):
     max_upload_gb = float(os.environ.get("EDITOR_MAX_UPLOAD_GB", 10.0))
     default_quality = os.environ.get("EDITOR_DEFAULT_QUALITY", "balanced")
     trash_original = os.environ.get("EDITOR_TRASH_ORIGINAL", "true").lower() not in ("0", "false", "no")
+    job_ttl_hours = float(os.environ.get("EDITOR_JOB_TTL_HOURS", 2.0))
+    allow_any_owner = os.environ.get("EDITOR_ALLOW_ANY_OWNER", "false").lower() in ("1", "true", "yes")
+    allowed_owner_id = os.environ.get("EDITOR_ALLOWED_OWNER_ID") or None
+    cors_origins = {
+        o.strip() for o in os.environ.get("EDITOR_CORS_ORIGINS", "").split(",") if o.strip()
+    }
 
     api_url = getattr(args, "api_url", None) or os.environ.get("IMMICH_API_URL")
     api_key = getattr(args, "api_key", None) or os.environ.get("EDITOR_IMMICH_API_KEY") or os.environ.get("IMMICH_API_KEY")
@@ -484,6 +505,14 @@ def run_editor_serve(args: Any):
         print(f"❌ Could not connect to Immich API: {e}")
         sys.exit(1)
 
+    if not allow_any_owner and not allowed_owner_id:
+        try:
+            me = client.get_current_user()
+            if isinstance(me, dict) and me.get("id"):
+                allowed_owner_id = str(me["id"])
+        except Exception:
+            pass
+
     store = EditorStore(Path(db_path_str))
     editor_service = EditorService(
         client=client,
@@ -497,11 +526,19 @@ def run_editor_serve(args: Any):
         default_quality=default_quality,
         trash_original=trash_original,
         checkpoint_db_path=Path(ckpt_db_str),
+        allowed_owner_id=allowed_owner_id,
+        job_ttl_hours=job_ttl_hours,
     )
     editor_service.start_worker()
 
     try:
-        server = EditorHTTPServer((host, port), EditorRequestHandler, editor_service=editor_service, secret=secret)
+        server = EditorHTTPServer(
+            (host, port),
+            EditorRequestHandler,
+            editor_service=editor_service,
+            secret=secret,
+            allowed_origins=cors_origins,
+        )
     except OSError as e:
         editor_service.stop_worker()
         if e.errno == 98 or "already in use" in str(e).lower():
@@ -514,6 +551,7 @@ def run_editor_serve(args: Any):
     print(f"   • Editor API     : http://{host}:{port}/api/editor/")
     print(f"   • Health check   : http://{host}:{port}/health")
     print(f"   • Authentication : {'🔒 Secret enforced' if secret else '⚠️  Public (no secret set)'}")
+    print(f"   • Owner scope    : {allowed_owner_id if allowed_owner_id else 'Any owner (EDITOR_ALLOW_ANY_OWNER)'}")
     print(f"   • Local mount    : {folder if folder else '📡 API download fallback'}")
     print(f"   • Editor DB      : {Path(db_path_str).resolve()}")
     print(f"   • FFmpeg threads : {ffmpeg_threads} (max cores: {ENV['cpu_count']})")

@@ -35,6 +35,21 @@ QUALITY_PRESETS: Dict[str, int] = {
 LOSSLESS_MP4_CONTAINERS = frozenset({".mp4", ".mov", ".m4v"})
 LOSSLESS_MP4_VIDEO_CODECS = frozenset({"h264", "hevc", "h265", "mpeg4", "av1"})
 
+_ZSCALE_TONEMAP_AVAILABLE: Optional[bool] = None
+
+
+def _has_zscale_tonemap() -> bool:
+    global _ZSCALE_TONEMAP_AVAILABLE
+    if _ZSCALE_TONEMAP_AVAILABLE is not None:
+        return _ZSCALE_TONEMAP_AVAILABLE
+    try:
+        res = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, timeout=5, check=False)
+        out = res.stdout or ""
+        _ZSCALE_TONEMAP_AVAILABLE = ("zscale" in out and "tonemap" in out)
+    except Exception:
+        _ZSCALE_TONEMAP_AVAILABLE = False
+    return _ZSCALE_TONEMAP_AVAILABLE
+
 DEFAULT_EDITOR_DB_PATH = "./editor_jobs.sqlite"
 DEFAULT_EDITOR_WORK_DIR = "./editor_jobs"
 
@@ -241,6 +256,7 @@ def build_ffmpeg_command(
     meta_hints: Optional[VideoMetadata] = None,
     input_rotation: int = 0,
     lossless: bool = False,
+    is_hdr: bool = False,
 ) -> List[str]:
     """
     Constructs a safe FFmpeg argument list (no shell interpolation).
@@ -293,6 +309,12 @@ def build_ffmpeg_command(
             filters.append(f"crop={int(crop['width'])}:{int(crop['height'])}:{int(crop['x'])}:{int(crop['y'])}")
         else:
             filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+
+        if is_hdr and _has_zscale_tonemap():
+            filters.append(
+                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+                "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+            )
 
         if filters:
             cmd.extend(["-vf", ",".join(filters)])
@@ -612,9 +634,19 @@ def reconcile_and_verify_metadata(
         if actual_desc != snapshot["description"]:
             mismatched_fields.append("description")
 
-    if snapshot.get("dateTimeOriginal") and "dateTimeOriginal" in skipped_fields:
-        if not (new_exif.get("dateTimeOriginal") or new_info.get("fileCreatedAt")):
+    expected_dt_raw = snapshot.get("dateTimeOriginal") or snapshot.get("fileCreatedAt")
+    actual_dt_raw = new_exif.get("dateTimeOriginal") or new_info.get("fileCreatedAt")
+    if expected_dt_raw:
+        if not actual_dt_raw:
             mismatched_fields.append("dateTimeOriginal")
+        else:
+            _, _, dt_exp = parse_iso_datetime(str(expected_dt_raw))
+            _, _, dt_act = parse_iso_datetime(str(actual_dt_raw))
+            if dt_exp and dt_act:
+                ts_exp = (dt_exp.replace(tzinfo=timezone.utc) if dt_exp.tzinfo is None else dt_exp).timestamp()
+                ts_act = (dt_act.replace(tzinfo=timezone.utc) if dt_act.tzinfo is None else dt_act).timestamp()
+                if abs(ts_exp - ts_act) > 5.0:
+                    mismatched_fields.append("dateTimeOriginal")
 
     if snapshot.get("latitude") is not None and snapshot.get("longitude") is not None:
         if "latitude" in skipped_fields or "longitude" in skipped_fields:
@@ -952,6 +984,8 @@ class EditorService:
         default_quality: str = "balanced",
         trash_original: bool = True,
         checkpoint_db_path: Optional[Path] = None,
+        allowed_owner_id: Optional[str] = None,
+        job_ttl_hours: float = 24.0,
     ):
         self.client = client
         self.store = store
@@ -967,6 +1001,8 @@ class EditorService:
         self.default_quality = default_quality
         self.trash_original = trash_original
         self.checkpoint_db_path = Path(checkpoint_db_path).resolve() if checkpoint_db_path else None
+        self.allowed_owner_id = str(allowed_owner_id).strip() if allowed_owner_id else None
+        self.job_ttl_hours = float(job_ttl_hours)
 
         self.job_queue: queue.Queue = queue.Queue()
         self._proc_lock = threading.Lock()
@@ -977,11 +1013,70 @@ class EditorService:
         self._download_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
+        self._last_cleanup_ts: float = 0.0
+
+    def _check_owner(self, asset_info: Dict[str, Any]):
+        if not self.allowed_owner_id:
+            return
+        asset_owner = asset_info.get("ownerId")
+        if asset_owner and str(asset_owner) != self.allowed_owner_id:
+            raise PermissionError(
+                f"Asset belongs to Immich user '{asset_owner}', outside configured editor owner '{self.allowed_owner_id}'."
+            )
+
+    def cleanup_stale_jobs(self, max_age_hours: Optional[float] = None) -> int:
+        """
+        Prunes temporary work directories for cancelled/failed/completed/abandoned jobs
+        older than max_age_hours. Never removes recovery_required or active jobs.
+        """
+        ttl_hours = self.job_ttl_hours if max_age_hours is None else float(max_age_hours)
+        if ttl_hours <= 0:
+            return 0
+        cutoff_ts = time.time() - (ttl_hours * 3600.0)
+        removed = 0
+
+        jobs = self.store.list_jobs(limit=500)
+        protected_ids: Set[str] = set()
+        for j in jobs:
+            jid = j.get("job_id")
+            status = j.get("status")
+            if status in ACTIVE_JOB_STATUSES or status in ("committing", "recovery_required"):
+                if jid:
+                    protected_ids.add(jid)
+                continue
+            updated_raw = j.get("updated_at") or j.get("created_at")
+            _, _, dt = parse_iso_datetime(str(updated_raw)) if updated_raw else (None, None, None)
+            if dt is not None:
+                job_ts = (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).timestamp()
+                if job_ts < cutoff_ts and jid:
+                    job_dir = self.work_dir / jid
+                    if job_dir.is_dir():
+                        shutil.rmtree(job_dir, ignore_errors=True)
+                        removed += 1
+                    if j.get("output_path"):
+                        self.store.update_job(jid, output_path=None)
+
+        # Also clean any orphaned directory inside work_dir not protected and older than ttl
+        if self.work_dir.is_dir():
+            for entry in self.work_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                if entry.name.startswith("_") or entry.name in protected_ids:
+                    continue
+                try:
+                    if entry.stat().st_mtime < cutoff_ts:
+                        shutil.rmtree(entry, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
+        return removed
 
     def start_worker(self):
         if self._worker_thread and self._worker_thread.is_alive():
             return
         self.store.recover_interrupted_jobs()
+        self.cleanup_stale_jobs()
+        self._last_cleanup_ts = time.monotonic()
         self._stop_event.clear()
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True, name="editor-worker")
         self._worker_thread.start()
@@ -999,6 +1094,13 @@ class EditorService:
 
     def _worker_loop(self):
         while not self._stop_event.is_set():
+            now = time.monotonic()
+            if now - self._last_cleanup_ts >= 600.0:
+                try:
+                    self.cleanup_stale_jobs()
+                except Exception:
+                    pass
+                self._last_cleanup_ts = now
             try:
                 job_id = self.job_queue.get(timeout=0.5)
             except queue.Empty:
@@ -1090,6 +1192,7 @@ class EditorService:
         asset_info = self.client.get_asset_info(asset_id)
         if not asset_info or not asset_info.get("id"):
             raise RuntimeError(f"Asset '{asset_id}' not found in Immich.")
+        self._check_owner(asset_info)
 
         mounted = resolve_editor_asset_path(
             asset_info,
@@ -1114,6 +1217,11 @@ class EditorService:
         snapshot = capture_asset_snapshot(self.client, asset_id, local_meta=meta)
         file_size = video_path.stat().st_size if video_path.is_file() else 0
 
+        can_lossless = (
+            video_path.suffix.lower() in LOSSLESS_MP4_CONTAINERS
+            and (meta.codec or "").lower() in LOSSLESS_MP4_VIDEO_CODECS
+        )
+
         probe_info = {
             "id": str(asset_info["id"]),
             "filename": snapshot["originalFileName"],
@@ -1126,6 +1234,8 @@ class EditorService:
             "fps": round(meta.fps, 2),
             "codec": meta.codec,
             "hasAudio": meta.has_audio,
+            "isHdr": meta.is_hdr,
+            "canLossless": can_lossless,
             "size": file_size,
             "mimeType": asset_info.get("originalMimeType") or "video/mp4",
             "sourceMode": source_mode,
@@ -1250,6 +1360,7 @@ class EditorService:
                     meta_hints=local_meta,
                     input_rotation=local_meta.rotation,
                     lossless=lossless_flag,
+                    is_hdr=local_meta.is_hdr,
                 )
                 mode_msg = (
                     "Lossless stream copy (zero quality loss)"
@@ -1316,15 +1427,17 @@ class EditorService:
 
             if job_id in self._cancelled_jobs:
                 self._cancelled_jobs.discard(job_id)
-                self.store.update_job(job_id, status="cancelled", stage="cancelled", message="Cancelled by user")
+                shutil.rmtree(job_dir, ignore_errors=True)
+                self.store.update_job(job_id, status="cancelled", stage="cancelled", output_path=None, message="Cancelled by user")
                 return self.store.get_job(job_id) or job
 
             if self._stop_event.is_set():
-                output_path.unlink(missing_ok=True)
+                shutil.rmtree(job_dir, ignore_errors=True)
                 self.store.update_job(
                     job_id,
                     status="failed",
                     stage="interrupted",
+                    output_path=None,
                     error="Processing interrupted by server shutdown",
                     message="Interrupted by server shutdown",
                 )
@@ -1402,6 +1515,7 @@ class EditorService:
             return job
 
         self._cancelled_jobs.add(job_id)
+        proc: Optional[subprocess.Popen] = None
         with self._proc_lock:
             proc = self._active_procs.get(job_id)
             if proc:
@@ -1410,10 +1524,25 @@ class EditorService:
                 except Exception:
                     pass
 
+        if proc:
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+        job_dir = self.work_dir / job_id
+        if job_dir.exists():
+            shutil.rmtree(job_dir, ignore_errors=True)
+
         updated = self.store.update_job(
             job_id,
             status="cancelled",
             stage="cancelled",
+            output_path=None,
             message="Job cancelled",
         )
         return updated or job
@@ -1480,7 +1609,42 @@ class EditorService:
         except Exception as e:
             print(f"⚠️  [EDITOR] Failed to sync checkpoint DB for {old_asset_id} -> {new_asset_id}: {e}")
 
-    def commit_job(self, job_id: str, trash_original: Optional[bool] = None) -> Dict[str, Any]:
+    def enqueue_commit(self, job_id: str, trash_original: Optional[bool] = None) -> Dict[str, Any]:
+        """Starts commit_job asynchronously on a background thread and returns immediately."""
+        job = self.store.get_job(job_id)
+        if not job:
+            raise KeyError(f"Job '{job_id}' not found.")
+        if job["status"] in ("completed", "committing"):
+            return job
+        if job["status"] not in ("ready_to_commit", "recovery_required"):
+            raise ValueError(f"Job '{job_id}' is in state '{job['status']}' and cannot be committed.")
+
+        updated = self.store.update_job(
+            job_id,
+            status="committing",
+            stage="queued_commit",
+            progress=5.0,
+            message="Starting upload & metadata replacement",
+            error=None,
+        ) or job
+
+        def _run():
+            try:
+                self.commit_job(job_id, trash_original=trash_original, allow_committing_status=True)
+            except Exception:
+                # commit_job already persisted error & recovery_required / ready_to_commit state
+                pass
+
+        t = threading.Thread(target=_run, daemon=True, name=f"commit-{job_id[:8]}")
+        t.start()
+        return updated
+
+    def commit_job(
+        self,
+        job_id: str,
+        trash_original: Optional[bool] = None,
+        allow_committing_status: bool = False,
+    ) -> Dict[str, Any]:
         """
         Idempotently commits a processed video to Immich:
         1. Re-verifies original asset hasn't changed concurrently.
@@ -1504,7 +1668,8 @@ class EditorService:
                     "reconcile": job.get("reconcile"),
                 }
 
-            if job["status"] not in ("ready_to_commit", "recovery_required"):
+            allowed_states = ("ready_to_commit", "recovery_required", "committing") if allow_committing_status else ("ready_to_commit", "recovery_required")
+            if job["status"] not in allowed_states:
                 raise ValueError(f"Job '{job_id}' is in state '{job['status']}' and cannot be committed.")
 
             old_asset_id = job["asset_id"]
@@ -1517,13 +1682,14 @@ class EditorService:
             journal = self.store.get_replacement(job_id)
             new_asset_id: Optional[str] = (journal or {}).get("new_asset_id") or job.get("new_asset_id")
 
-            self.store.update_job(job_id, status="committing", stage="verifying_original", message="Checking original asset")
+            self.store.update_job(job_id, status="committing", stage="verifying_original", progress=6.0, message="Checking original asset")
 
             try:
                 # 1. Check original still exists and hasn't been trashed/modified concurrently (unless resuming after upload)
                 orig_info = self.client.get_asset_info(old_asset_id)
                 if not orig_info or not orig_info.get("id"):
                     raise RuntimeError(f"Original asset '{old_asset_id}' no longer exists in Immich.")
+                self._check_owner(orig_info)
                 if not new_asset_id and orig_info.get("isTrashed"):
                     raise RuntimeError(f"Original asset '{old_asset_id}' is already in Immich Trash; aborting commit.")
                 if not new_asset_id and snapshot.get("checksum") and orig_info.get("checksum"):
@@ -1532,8 +1698,25 @@ class EditorService:
 
                 # 2. Upload processed MP4 (if not already uploaded in a previous interrupted attempt)
                 if not new_asset_id:
-                    self.store.update_job(job_id, stage="uploading", message="Uploading edited video to Immich")
+                    self.store.update_job(job_id, stage="uploading", progress=10.0, message="Uploading edited video to Immich")
                     self.store.upsert_replacement(job_id, old_asset_id, state="uploading", snapshot=snapshot)
+
+                    last_upload_pct_ts = [0.0]
+
+                    def _on_upload_progress(sent: int, total: int):
+                        if total <= 0:
+                            return
+                        now = time.monotonic()
+                        if now - last_upload_pct_ts[0] < 0.4 and sent < total:
+                            return
+                        last_upload_pct_ts[0] = now
+                        frac = min(1.0, sent / total)
+                        pct = round(10.0 + frac * 65.0, 1)
+                        self.store.update_job(
+                            job_id,
+                            progress=pct,
+                            message=f"Uploading edited video ({int(frac * 100)}%)",
+                        )
 
                     result_meta = job.get("result") or {}
                     dur_ms = _format_immich_duration(float(result_meta.get("duration") or 0.0))
@@ -1547,6 +1730,7 @@ class EditorService:
                         visibility=snapshot.get("visibility"),
                         duration=dur_ms,
                         filename_override=output_path.name,
+                        progress_callback=_on_upload_progress,
                     )
                     try:
                         upload_res = self.client.upload_asset(output_path, **upload_kwargs)
@@ -1565,7 +1749,7 @@ class EditorService:
                         )
 
                     new_asset_id = str(upload_res["id"])
-                    self.store.update_job(job_id, new_asset_id=new_asset_id)
+                    self.store.update_job(job_id, new_asset_id=new_asset_id, progress=78.0)
                     self.store.upsert_replacement(
                         job_id,
                         old_asset_id,
@@ -1575,7 +1759,7 @@ class EditorService:
                     )
 
                 # 3. Wait for Immich to expose the new asset
-                self.store.update_job(job_id, stage="verifying_upload", message="Verifying uploaded asset")
+                self.store.update_job(job_id, stage="verifying_upload", progress=82.0, message="Verifying uploaded asset")
                 verified_asset = None
                 for _ in range(10):
                     try:
@@ -1590,7 +1774,7 @@ class EditorService:
                     raise RuntimeError(f"Uploaded asset '{new_asset_id}' could not be verified via Immich API.")
 
                 # 4. Reconcile & verify albums, tags, timestamps, GPS, description, favorite, visibility
-                self.store.update_job(job_id, stage="reconciling_metadata", message="Restoring albums, tags & metadata")
+                self.store.update_job(job_id, stage="reconciling_metadata", progress=90.0, message="Restoring albums, tags & metadata")
                 self.store.upsert_replacement(job_id, old_asset_id, state="reconciling_metadata", new_asset_id=new_asset_id)
                 reconcile_report = reconcile_and_verify_metadata(
                     client=self.client,
@@ -1603,7 +1787,7 @@ class EditorService:
                 # 5. Trash original ONLY after metadata verification passed
                 trashed = bool((journal or {}).get("trashedOriginal", False))
                 if should_trash and not trashed:
-                    self.store.update_job(job_id, stage="trashing_original", message="Moving original video to Immich Trash")
+                    self.store.update_job(job_id, stage="trashing_original", progress=96.0, message="Moving original video to Immich Trash")
                     self.client.delete_assets([old_asset_id], force=False)
                     trashed = True
 
@@ -1622,6 +1806,7 @@ class EditorService:
                     status="completed",
                     stage="completed",
                     progress=100.0,
+                    output_path=None,
                     message="Replacement completed safely",
                     new_asset_id=new_asset_id,
                     reconcile=reconcile_report,
