@@ -157,7 +157,7 @@ class ImmichCompanionApp {
   }
 
   _findActiveVideo() {
-    const videos = document.querySelectorAll("video");
+    const videos = document.querySelectorAll("video, hls-video");
     for (const v of videos) {
       const rect = v.getBoundingClientRect();
       if (rect.width > 100 && rect.height > 100 && rect.top < window.innerHeight && rect.bottom > 0) {

@@ -60,6 +60,9 @@ By default, the server listens on `http://0.0.0.0:9001`.
 
 | Shortcut | Context | Action |
 | :--- | :--- | :--- |
+| `A` | Asset viewer / slideshow | Go to previous asset (`ArrowLeft`) |
+| `D` | Asset viewer / slideshow | Go to next asset (`ArrowRight`) |
+| `R` | Slideshow (video) | Toggle looping for the current video |
 | `,` (comma) | Video playback | Step backward 1 frame |
 | `.` (period) | Video playback | Step forward 1 frame |
 | `Shift + ,` | Video playback | Step backward 1 second |

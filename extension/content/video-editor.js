@@ -40,7 +40,12 @@ class VideoEditorModal {
     if (this.isOpen) return;
     this.isOpen = true;
     this.assetId = assetId;
-    this.originalSrc = sourceVideoEl?.currentSrc || sourceVideoEl?.src || "";
+    const rawSrc = sourceVideoEl?.currentSrc || sourceVideoEl?.src || "";
+    const base = (location.origin || this.app.config?.immichUrl || "").replace(/\/+$/, "");
+    // MSE blob: URLs (e.g. from <hls-video>) cannot be reused on a new <video> element
+    this.originalSrc = rawSrc && !rawSrc.startsWith("blob:")
+      ? rawSrc
+      : (base ? `${base}/api/assets/${encodeURIComponent(assetId)}/video/playback` : "");
     if (sourceVideoEl && !sourceVideoEl.paused) {
       sourceVideoEl.pause();
     }
@@ -53,36 +58,36 @@ class VideoEditorModal {
     this._mountShadowDom();
     this._setLoading(true, "Probing video & metadata from editor server...");
 
+    const video = this.shadow.getElementById("ive-video");
+    video.addEventListener("loadedmetadata", () => {
+      if (!this.isOpen || !this.shadow) return;
+      if (!this.trimEnd || this.trimEnd <= 0) {
+        this.trimEnd = video.duration || 0;
+      }
+      this._layoutStage();
+      this._updateTransportUI();
+    }, { once: true });
+    if (this.originalSrc) {
+      video.src = this.originalSrc;
+    }
+
     try {
       const editorApi = this.app.editorApi;
-      this.probeInfo = await editorApi.probeAsset(assetId);
-
-      // Fallback source stream via Immich if video src wasn't directly readable
-      if (!this.originalSrc && cfg.immichUrl) {
-        const base = cfg.immichUrl.replace(/\/+$/, "");
-        this.originalSrc = `${base}/api/assets/${encodeURIComponent(assetId)}/video/playback`;
-      }
+      const probeInfo = await editorApi.probeAsset(assetId);
+      if (!this.isOpen || !this.shadow) return;
+      this.probeInfo = probeInfo;
 
       this.trimStart = 0;
-      this.trimEnd = Number(this.probeInfo.duration || 0);
+      this.trimEnd = Number(this.probeInfo.duration || video.duration || 0);
       this._renderMetadataSummary();
       this._updateTransportUI();
-
-      const video = this.shadow.getElementById("ive-video");
-      video.src = this.originalSrc;
-      video.addEventListener("loadedmetadata", () => {
-        if (!this.trimEnd || this.trimEnd <= 0) {
-          this.trimEnd = video.duration || 0;
-        }
-        this._layoutStage();
-        this._updateTransportUI();
-      }, { once: true });
 
       this._setLoading(false);
       this._layoutStage();
       this._renderCropCanvas();
       this._updateEditButtonsState();
     } catch (err) {
+      if (!this.isOpen || !this.shadow) return;
       this._setLoading(false);
       this._showError(`Failed to initialize editor: ${err.message}. Ensure 'immich-static editor-serve' is running.`);
     }
@@ -333,10 +338,24 @@ class VideoEditorModal {
     const playBtn = s.getElementById("ive-play-btn");
     playBtn.addEventListener("click", () => {
       if (video.paused) {
-        if (this.previewMode === "source" && (video.currentTime < this.trimStart || video.currentTime >= this.trimEnd)) {
+        if (!video.currentSrc && !video.getAttribute("src")) {
+          this._showError("Video source is not loaded yet.");
+          return;
+        }
+        if (
+          this.previewMode === "source" &&
+          video.readyState >= 1 &&
+          (video.currentTime < this.trimStart || video.currentTime >= this.trimEnd)
+        ) {
           video.currentTime = this.trimStart;
         }
-        video.play();
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch((err) => {
+            if (err?.name === "AbortError") return;
+            this._showError(`Could not play video: ${err?.message || "No supported source"}`);
+          });
+        }
       } else {
         video.pause();
       }

@@ -8,16 +8,28 @@ class ToastManager {
     this.container = null;
     this.maxToasts = 4;
     this._ensureContainer();
+    document.addEventListener("fullscreenchange", () => this._syncContainerHost());
+  }
+
+  _syncContainerHost() {
+    if (!this.container) return;
+    const host = document.fullscreenElement || document.body;
+    if (host && this.container.parentElement !== host) {
+      host.appendChild(this.container);
+    }
   }
 
   _ensureContainer() {
-    if (this.container && document.body && document.body.contains(this.container)) return;
-    this.container = document.getElementById("immich-static-toast-container");
-    if (!this.container && document.body) {
+    const host = document.fullscreenElement || document.body;
+    if (!host) return;
+    if (!this.container) {
+      this.container = document.getElementById("immich-static-toast-container");
+    }
+    if (!this.container) {
       this.container = document.createElement("div");
       this.container.id = "immich-static-toast-container";
-      document.body.appendChild(this.container);
     }
+    this._syncContainerHost();
   }
 
   static escapeHtml(str) {

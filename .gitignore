@@ -58,7 +58,7 @@ extracted_review_frames/
 tmp_test_env/
 
 # Local Utilities / Uncommitted Tools
-check_trash_size.py
+tmp
 
 # IDE & OS
 .DS_Store
